@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from '@/lib/api'
-import { API_BASE, resolveUrl } from '@/lib/url'
+import { resolveUrl } from '@/lib/url'
+import { openInViewer } from '@/lib/imageViewer'
 
 const isNsfw = (it) => String(it?.rating || '').toLowerCase() === 'nsfw'
 
@@ -38,31 +39,11 @@ export default function CharacterGallery() {
     return () => { if (typeof unsub === 'function') unsub() }
   }, [load])
 
-  function viewerTheme() {
-    try {
-      const cs = getComputedStyle(document.documentElement)
-      const v = (n) => cs.getPropertyValue(n).trim()
-      return {
-        bar: v('--chat-character-information-gallery-viewer-bar-background') || '',
-        fg: v('--chat-character-information-gallery-viewer-font-color') || '',
-        stage: v('--chat-character-information-gallery-viewer-stage-background') || '',
-      }
-    } catch {
-      return {}
-    }
-  }
-
   function openItem(it) {
-    const bridge = window.maidlink
-    if (bridge && typeof bridge.openImageViewer === 'function') {
-      bridge.openImageViewer({
-        id: it.id, url: resolveUrl(it.url), intent: it.intent || '',
-        added_at: it.added_at || 0,
-        width: it.width, height: it.height, api: API_BASE,
-        theme: viewerTheme(),
-      })
-      return
-    }
+    if (openInViewer({
+      id: it.id, url: resolveUrl(it.url), intent: it.intent || '',
+      added_at: it.added_at || 0, width: it.width, height: it.height,
+    })) return
     setOpen(it)
     setConfirm(false)
   }

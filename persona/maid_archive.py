@@ -16,7 +16,8 @@ from persona import maid_container
 CURRENT_FORMAT_VERSION = 1
 
 FEATURE_MEMORY_ENCRYPTION = "memory_encryption"
-SUPPORTED_FEATURES = frozenset({FEATURE_MEMORY_ENCRYPTION})
+FEATURE_USER_FORMS = "user_forms"
+SUPPORTED_FEATURES = frozenset({FEATURE_MEMORY_ENCRYPTION, FEATURE_USER_FORMS})
 
 
 class MaidArchiveError(Exception):

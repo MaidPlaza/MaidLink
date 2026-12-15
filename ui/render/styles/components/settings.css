@@ -371,6 +371,13 @@
   background: var(--chat-settings-protection-button-cancel-background);
   color: var(--chat-settings-protection-button-cancel-font-color);
 }
+.settings-cloud-wide {
+  width: 220px;
+}
+.settings-protection-button.is-idle {
+  cursor: default;
+  opacity: 0.55;
+}
 .settings-protection-error {
   padding: var(--chat-settings-protection-error-padding);
   background: var(--chat-settings-protection-error-background);

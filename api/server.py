@@ -23,13 +23,16 @@ from memory.unified import UnifiedMemory, MemoryRecord
 from memory.conversation import ConversationHistory
 from persona.character import Character
 from persona.character_context import resolve_honorific, CharacterContext
-from persona.gender import g as gpick, gender_of, pair_allows, pair_of
+from persona.gender import g as gpick, gender_of, pair_allows, pair_of, user_forms_for
 from persona.prompt_context import ContextSpec
 from persona.prompt_builder import build_prompt_parts, build_system_prompt
 from persona.evolution import CharacterIdentity
 from persona import mood as mood_mod
 from persona import aftereffects as _aftereffects
 from persona import mood_appraisal
+from persona import mood_inline as _mood_inline
+from services import room_permissions as _room_permissions
+from tools import wake as _wake
 from memory.entity_detector import detect_entities
 from api.session_manager import (
     ReflectionItem, ReflectionQueue,
@@ -95,6 +98,18 @@ def _reply_mood_id(state) -> int:
     return _MOOD_IDS.get(_ud.normalize("NFC", (st or "").strip().lower()), 0)
 
 
+def _final_bubble_text(had_split: bool, last_segment: str, clean_response: str,
+                       single: bool) -> str:
+    if not had_split:
+        return clean_response
+    text = strip_tool_calls(last_segment)
+    text = strip_trailing_filler(text).strip()
+    text = mood_mod.strip_mood_tag(text).strip()
+    if single:
+        text = _mood_inline.strip_headers(text)
+    return text
+
+
 def _effective_honorific(state) -> str:
     mem = state.get("memory") if isinstance(state, dict) else None
     h = getattr(mem, "user_honorific", "") if mem else ""
@@ -118,8 +133,10 @@ async def _lifespan(app: FastAPI):
     config = AppConfig()
     project_root = PROJECT_ROOT
     load_overlay(config, project_root)
-    from config import apply_model_choice
-    apply_model_choice(config, config.llm.model_choice)
+    from config import apply_model_choice, boot_model_choice, seed_cloud_endpoints
+    from llm import cloud as _cloud_keys
+    seed_cloud_endpoints(config.llm, lambda env: bool(_cloud_keys.api_key(env)))
+    apply_model_choice(config, boot_model_choice(config))
     from services import setup as _setup_mod
     config.llm.model = _setup_mod.resolve_llm_model(project_root, config.llm.model)
     from services import addons as _addons_mod
@@ -145,6 +162,9 @@ async def _lifespan(app: FastAPI):
     _reflection_queue = ReflectionQueue(project_root / config.session.queue_path)
     if len(_reflection_queue) > 0:
         print(f"[lifespan] Reflection queue: {len(_reflection_queue)} pending item(s)")
+
+    from llm import cloud as _cloud
+    _cloud.usage_log_path = project_root / "logs" / "cloud_usage.jsonl"
 
     loop = asyncio.get_event_loop()
     async def _start_comfy_bg():
@@ -194,6 +214,8 @@ async def _lifespan(app: FastAPI):
         background_unloaded_after=lc.background_unloaded_after_sec,
     ))
     set_lifecycle(lifecycle)
+    if _llama_mgr.is_remote():
+        lifecycle.preload()
 
     watchdog_task = asyncio.create_task(_idle_session_watchdog())
 
@@ -307,10 +329,10 @@ async def _expire_proactive_session(state: dict, loop) -> None:
     history = state["history"]
 
     user_prompt = (
-        "[Внутренний триггер: ты сама написала первой (напоминание или своя "
-        "инициатива), прошло уже много часов, а ответа так и не получила.]\n\n"
+        "[Внутренний триггер: ты ⟨сама⟩ ⟨написала⟩ ⟨первой⟩ (напоминание или своя "
+        "инициатива), прошло уже много часов, а ответа так и не ⟨получила⟩.]\n\n"
         "Напиши короткий (1-2 предложения) внутренний комментарий — твоя "
-        "реакция на то что тебя проигнорировали. Это не сообщение ему, а "
+        "реакция на то что тебя проигнорировали. Это не сообщение ⟪ему⟫, а "
         "твоя мысль про себя, для памяти. Тон — в соответствии с твоим "
         "характером и настроением."
     )
@@ -359,7 +381,7 @@ async def _expire_proactive_session(state: dict, loop) -> None:
                 pass
     else:
         print("[watchdog] proactive expiry: пустой LLM-ответ, ставлю заметку")
-        history.add("assistant", "(Так и не дождалась ответа.)")
+        history.add("assistant", "(Так и не ⟨дождалась⟩ ответа.)")
 
     _bump_proactive_ignore(state)
 
@@ -502,6 +524,11 @@ def _refresh_persona(state: dict) -> None:
         if archive and archive.has_entry("visual/appearance.yaml"):
             _app_yaml = archive.read_yaml("visual/appearance.yaml")
             state["base_appearance"] = _BA.from_dict(_app_yaml)
+            from drawing.pipeline import subject_gender_mismatch as _sgm
+            _mis = _sgm(gender_of(state.get("character")),
+                        state["base_appearance"].renderer_prompts)
+            if _mis:
+                print(f"[drawing] ВНИМАНИЕ: {_mis}")
             if state.get("identity") is not None:
                 from services.self_styling import ensure_design_defaults
                 if ensure_design_defaults(state["identity"],
@@ -557,6 +584,7 @@ def _get_state():
         runtime_cache_dir=project_root / "runtime_cache",
         app_version="0.4.2",
     )
+    store.default_user_gender = lambda: getattr(config, "user_gender", "") or "male"
     _reflection_queue.set_key_provider(store.session_key)
     _available_ids = [info["id"] for info in store.list_available()]
     _apply_store_renames(store, config)
@@ -628,8 +656,12 @@ def _get_state():
 
     history = ConversationHistory(max_messages=config.llm.max_history_messages,
                                   max_tokens=config.llm.max_history_tokens)
+    from persona.gender import user_forms_for as _user_forms_for
+    history.forms = lambda obj: _user_forms_for(_state.get("character"), obj)
 
     client.activity_observer = lambda label: _state.__setitem__("llm_activity", label)
+    from persona.gender import gender_of as _gender_of
+    client.gender_provider = lambda: _gender_of(_state.get("character"))
     _state.update({
         "config": config,
         "client": client,
@@ -848,6 +880,7 @@ async def _finalize_session_sync(state: dict, ws: WebSocket | None, loop,
                   f"{[sid for sid, _ in _pending_marks]}")
         _scenario_close(state, reason="session_end")
         _aftereffect_close(state, reason="session")
+        state["scene_turns"] = 0
 
         summary_snapshot, reflection_snapshot = _session_snapshots(
             state["history"].get_session_log())
@@ -870,12 +903,23 @@ async def _finalize_session_sync(state: dict, ws: WebSocket | None, loop,
             _cl = state["client"]
             _cl.system_suffix = "\n\n".join(_rf(PROJECT_ROOT))
             try:
-                generate_session_summary(
-                    state["client"],
-                    state["character"],
-                    state["identity"],
-                    summary_snapshot,
-                )
+                from persona import merged_reflection as _mr
+                _done = None
+                if _mr.enabled(_cl):
+                    try:
+                        _done = _mr.close_session_summary(
+                            _cl, state["persona"], state["memory"], summary_snapshot,
+                            identity=state["identity"])
+                    except Exception as e:
+                        print(f"[finalize] сводка на общем начале не удалась "
+                              f"({type(e).__name__}: {e}) — прежним путём")
+                if _done is None:
+                    generate_session_summary(
+                        state["client"],
+                        state["character"],
+                        state["identity"],
+                        summary_snapshot,
+                    )
             finally:
                 _cl.system_suffix = ""
             state["identity"].save()
@@ -898,6 +942,8 @@ async def _finalize_session_sync(state: dict, ws: WebSocket | None, loop,
         state["last_user_message_at"] = 0.0
         state["runtime_portrait_outfit_id"] = None
         state["document"] = None
+        _room_permissions.reset_session(state)
+        _wake.reset_session(state)
         state["shown_image_urls"] = set()
         state["image_source_hint_shown"] = False
         state["last_image_rows"] = {}
@@ -928,6 +974,8 @@ async def _drop_session(state: dict, reason: str = "") -> None:
     state["last_user_message_at"] = 0.0
     state["runtime_portrait_outfit_id"] = None
     state["document"] = None
+    _room_permissions.reset_session(state)
+    _wake.reset_session(state)
     state["shown_image_urls"] = set()
     state["image_source_hint_shown"] = False
     state["last_image_rows"] = {}
@@ -937,6 +985,7 @@ async def _drop_session(state: dict, reason: str = "") -> None:
     state["pending_scenario_marks"] = []
     state["scenario"] = None
     _aftereffect_close(state, reason="drop")
+    state["scene_turns"] = 0
     state.pop("quirk_code", None)
     state.pop("pending_scenario_marker", None)
     state["session_processing_done"].set()
@@ -1032,6 +1081,368 @@ def _reaction_dialogue(state: dict, dialogue: list, ack: str, honorific: str,
     return out
 
 
+_EVENT_TURN_READ_TOOLS = frozenset({
+    "search_memory", "get_details", "get_lore", "get_help",
+    "list_reminders", "list_outfits", "list_notes"})
+_EVENT_TURN_TOOL_REFUSAL = (
+    "(Служебное: это реплика о случившемся, действия в ней не выполняются. "
+    "Ответь словами; понадобится действие — сделаешь его в следующей реплике.)")
+
+
+def _turn_tools(s: dict, query: str = "", query_embedding=None) -> list:
+    tools = s["memory"].get_tools(query=query or "", query_embedding=query_embedding)
+    if not drawing_available(s):
+        tools = [t for t in tools if t.get("function", {}).get("name")
+                 not in ("draw", "draw_guide", "change_outfit")]
+    backend = s["client"].backend
+    if getattr(backend, "single_request_turn", False):
+        tools = [t for t in tools
+                 if t.get("function", {}).get("name") != "get_time"]
+    if not getattr(backend, "retrieval_plan_round", True):
+        from tools.memory_tools import with_search_filters
+        tools = with_search_filters(tools)
+    return tools
+
+
+def _turn_static_kwargs(s: dict, tools: list) -> dict:
+    backend = s["client"].backend
+    single = bool(getattr(backend, "single_request_turn", False))
+    plan_round = bool(getattr(backend, "retrieval_plan_round", True))
+    return dict(
+        memory=s["memory"],
+        tools=tools,
+        backend=backend,
+        axis_examples=True,
+        drawing_boundaries=_get_drawing_boundaries(s),
+        current_outfit_label=_look_note(s),
+        quirks_note=_quirks_block(s),
+        include_grammar=(not s["config"].session.grammar_polish
+                         and backend.needs_grammar_pass),
+        speech_guard=True,
+        single_turn=single,
+        mood_cues=_quirks_mood_cues(s) if single else None,
+        memory_index=(_session_static(
+            s, "memory_index",
+            lambda: _memory_static_index(s.get("memory")))
+            if not plan_round else None),
+        session_started_at=(_session_static(s, "started_at", time.time)
+                            if (single or getattr(s["config"].llm,
+                                                  "remote_base", ""))
+                            else None),
+    )
+
+
+def _turn_prefix_token(s: dict) -> tuple:
+    hist = s.get("history")
+    llm = s["config"].llm
+    return (s.get("character_id"), id(hist), getattr(hist, "session_seq", 0),
+            getattr(llm, "remote_model", "") or getattr(llm, "model", ""))
+
+
+def _remember_turn_prefix(s: dict, system: str, tools: list) -> None:
+    s["_turn_prefix"] = {"token": _turn_prefix_token(s), "system": system,
+                         "tools": tools}
+
+
+def _event_turn_prefix(state: dict) -> dict | None:
+    client = state.get("client")
+    if not getattr(getattr(client, "backend", None), "single_request_turn", False):
+        return None
+    p = state.get("_turn_prefix")
+    if not isinstance(p, dict) or p.get("token") != _turn_prefix_token(state):
+        return None
+    return p
+
+
+def _build_turn_prefix(state: dict, outfit_id: str | None = None) -> dict | None:
+    client = state.get("client")
+    backend = getattr(client, "backend", None)
+    if not getattr(backend, "single_request_turn", False):
+        return None
+    _missing = object()
+    prev_outfit = state.get("runtime_portrait_outfit_id", _missing)
+    if outfit_id:
+        state["runtime_portrait_outfit_id"] = outfit_id
+    try:
+        tools = _turn_tools(state)
+        if not _scenario_model_may_end(state):
+            tools = [t for t in tools
+                     if t.get("function", {}).get("name") != "scenario_end"]
+        doc_blocks = None
+        if state.get("document") is not None:
+            from services.documents import document_block
+            doc_blocks = [document_block(state["document"])]
+        lore_index = ""
+        try:
+            from persona import lore as _lore
+            lore_index = _lore.lore_for_turn(
+                state, "", None,
+                passive=bool(getattr(backend, "passive_recall", True)))[0]
+        except Exception as e:
+            print(f"[lore] индекс для хода-события: {type(e).__name__}: {e}")
+        system, _ = build_prompt_parts(
+            state["persona"], **_turn_static_kwargs(state, tools),
+            is_new_session=False, query_text="",
+            recalled_records=[], absent_refs=[],
+            lore_index=lore_index, document_blocks=doc_blocks)
+    finally:
+        if outfit_id:
+            if prev_outfit is _missing:
+                state.pop("runtime_portrait_outfit_id", None)
+            else:
+                state["runtime_portrait_outfit_id"] = prev_outfit
+    prefix = {"token": _turn_prefix_token(state), "system": system, "tools": tools}
+    if not outfit_id:
+        state["_turn_prefix"] = prefix
+        if getattr(state["config"].llm, "remote_base", ""):
+            _note_static_drift(state, system)
+    return prefix
+
+
+def _event_turn_apply_mood(state: dict, header: str | None, *,
+                           marker: bool = True) -> None:
+    if not header:
+        return
+    _apply_mood_verdict(state, _mood_inline.verdict(header),
+                        source="шапка, ход-событие")
+    if marker:
+        _flush_mood_marker(state)
+    else:
+        state.pop("pending_mood_marker", None)
+
+
+def _event_turn(state: dict, note: str, *, image_b64: str | None = None,
+                prelude: str = "", prelude_header: str | None = None,
+                scenario_note: str | None = None, outfit_id: str | None = None,
+                allow_actions: bool = False, apply_mood: bool = True,
+                ) -> tuple[str, str | None] | None:
+    prefix = None if outfit_id else _event_turn_prefix(state)
+    if prefix is None:
+        prefix = _build_turn_prefix(state, outfit_id)
+    if prefix is None:
+        return None
+    from llm.backends import style_wants_verbose
+    from llm.llama_client import STREAM_RESET, STREAM_SPLIT
+    from persona.speech_guard import assistant_texts
+
+    client = state["client"]
+    character = state["character"]
+    idy = state["identity"]
+    memory = state["memory"]
+    state.pop("draw_guide_given", None)
+    state.pop("ask_user", None)
+    idy.reaction_state, idy.reaction_intensity, idy.reaction_reason = "", 0.0, ""
+    idy.mood_shift_from = ""
+
+    history = state["history"].get_messages()
+    _, tail = build_prompt_parts(
+        state["persona"], memory=memory, backend=client.backend,
+        tools=prefix["tools"], is_new_session=False, query_text="",
+        axis_examples=True,
+        current_outfit_label=_look_note(state, outfit_id),
+        scenario_note=(scenario_note if scenario_note is not None
+                       else _scenario_block(state, advance=False)),
+        aftereffect_note=_aftereffect_block(state, advance=False),
+        quirks_note=_quirks_block(state),
+        recalled_records=[], absent_refs=[],
+        body_block=_body_block_for_turn(state, ""),
+        scene_block=_scene_block_for_turn(state, "", advance=False),
+        speech_guard=True, recent_replies=assistant_texts(history),
+        single_turn=True, mood_cues=_quirks_mood_cues(state),
+        wake_note=_wake.tail_note(state, gender_of(character)))
+
+    msgs = _mood_inline.wire_history(history)
+    if (prelude or "").strip():
+        msgs.append({"role": "assistant", "content": (
+            f"{_mood_inline.OPEN}настроение: {(prelude_header or '').strip() or 'нет'}"
+            f"{_mood_inline.CLOSE}\n{prelude.strip()}")})
+    msgs.append({"role": "user", "content": (
+        [{"type": "image_url",
+          "image_url": {"url": f"data:image/png;base64,{image_b64}"}},
+         {"type": "text", "text": note}] if image_b64 else note)})
+
+    real_handler = memory.handle_tool_call
+
+    def _handler(name: str, args: dict):
+        if not allow_actions and name not in _EVENT_TURN_READ_TOOLS:
+            return _EVENT_TURN_TOOL_REFUSAL
+        return real_handler(name, args)
+
+    def _deferred() -> bool:
+        return allow_actions and any(
+            a.get("kind") in ("image", "change_outfit")
+            for a in getattr(memory, "pending_actions", None) or [])
+
+    seen = {"raw": None}
+
+    def _on_header(raw: str) -> None:
+        if seen["raw"] is None:
+            seen["raw"] = raw
+
+    done: list[str] = []
+    buf: list[str] = []
+    for tok in client.chat_with_tools(
+            messages=msgs, system=prefix["system"], tail=tail,
+            tools=prefix["tools"], tool_handler=_handler,
+            max_tool_rounds=(int(getattr(client.backend, "tool_rounds", 8) or 8)
+                             if allow_actions else 3),
+            char_name=character.name, char_gender=gender_of(character),
+            verbose_style=style_wants_verbose(getattr(character, "response_style", "")),
+            deferred_pending=_deferred,
+            single_turn=True, on_mood_header=_on_header):
+        if tok is STREAM_RESET:
+            buf.clear()
+        elif tok is STREAM_SPLIT:
+            seg = strip_tool_calls("".join(buf)).strip()
+            if seg:
+                done.append(seg)
+            buf.clear()
+        elif isinstance(tok, str):
+            buf.append(tok)
+    text = strip_tool_calls("\n\n".join(done + ["".join(buf)]))
+    text = strip_trailing_filler(text).strip()
+    text = _mood_inline.strip_headers(mood_mod.strip_mood_tag(text).strip())
+
+    if apply_mood:
+        _event_turn_apply_mood(state, seen["raw"])
+    return text, seen["raw"]
+
+
+def _event_turn_classic(state: dict, note: str, *, allow_actions: bool = False) -> str:
+    from llm.backends import style_wants_verbose
+    from llm.llama_client import STREAM_RESET, STREAM_SPLIT
+    from persona.speech_guard import assistant_texts
+
+    client = state["client"]
+    backend = client.backend
+    character = state["character"]
+    idy = state["identity"]
+    memory = state["memory"]
+    state.pop("draw_guide_given", None)
+    state.pop("ask_user", None)
+    idy.reaction_state, idy.reaction_intensity, idy.reaction_reason = "", 0.0, ""
+    idy.mood_shift_from = ""
+
+    tools = _turn_tools(state)
+    if not _scenario_model_may_end(state):
+        tools = [t for t in tools
+                 if t.get("function", {}).get("name") != "scenario_end"]
+    doc_blocks = None
+    if state.get("document") is not None:
+        from services.documents import document_block
+        doc_blocks = [document_block(state["document"])]
+    lore_index = ""
+    try:
+        from persona import lore as _lore
+        lore_index = _lore.lore_for_turn(
+            state, "", None, passive=bool(getattr(backend, "passive_recall", True)))[0]
+    except Exception as e:
+        print(f"[lore] индекс для хода-события: {type(e).__name__}: {e}")
+
+    history = state["history"].get_messages()
+    system, tail = build_prompt_parts(
+        state["persona"], **_turn_static_kwargs(state, tools),
+        is_new_session=False, query_text="",
+        scenario_note=_scenario_block(state, advance=False),
+        aftereffect_note=_aftereffect_block(state, advance=False),
+        recalled_records=[], absent_refs=[],
+        lore_index=lore_index, document_blocks=doc_blocks,
+        body_block=_body_block_for_turn(state, ""),
+        scene_block=_scene_block_for_turn(state, "", advance=False),
+        recent_replies=assistant_texts(history),
+        wake_note=_wake.tail_note(state, gender_of(character)))
+
+    real_handler = memory.handle_tool_call
+
+    def _handler(name: str, args: dict):
+        if not allow_actions and name not in _EVENT_TURN_READ_TOOLS:
+            return _EVENT_TURN_TOOL_REFUSAL
+        return real_handler(name, args)
+
+    def _deferred() -> bool:
+        return allow_actions and any(
+            a.get("kind") in ("image", "change_outfit")
+            for a in getattr(memory, "pending_actions", None) or [])
+
+    done: list[str] = []
+    buf: list[str] = []
+    for tok in client.chat_with_tools(
+            messages=history + [{"role": "user", "content": note}],
+            system=system, tail=tail, tools=tools, tool_handler=_handler,
+            max_tool_rounds=(int(getattr(backend, "tool_rounds", 8) or 8)
+                             if allow_actions else 3),
+            char_name=character.name, char_gender=gender_of(character),
+            verbose_style=style_wants_verbose(getattr(character, "response_style", "")),
+            deferred_pending=_deferred):
+        if tok is STREAM_RESET:
+            buf.clear()
+        elif tok is STREAM_SPLIT:
+            seg = strip_tool_calls("".join(buf)).strip()
+            if seg:
+                done.append(seg)
+            buf.clear()
+        elif isinstance(tok, str):
+            buf.append(tok)
+    text = strip_tool_calls("\n\n".join(done + ["".join(buf)]))
+    text = strip_trailing_filler(text).strip()
+    return mood_mod.strip_mood_tag(text).strip()
+
+
+def _image_content_note(gender: str, has_frame: bool, tags: str, intent: str,
+                        explicit: bool) -> str:
+    if has_frame:
+        if tags:
+            return (
+                f" Сам кадр приложен, а собирался он по тегам: {tags}. Это "
+                "твоя внутренняя справка о том, что́ на нём на самом деле — "
+                f"сверься с ней, если что-то вышло не так, как ты "
+                f"{gpick(gender, 'задумывала', 'задумывал')}. "
+                "Сами теги и английские слова из них в реплике не упоминай."
+            )
+        return (
+            " Сам кадр приложен — реагируй на то, что реально вышло, даже "
+            f"если вышло не совсем так, как ты "
+            f"{gpick(gender, 'задумывала', 'задумывал')}."
+        )
+    if tags:
+        return (
+            f" Сам кадр тебе сейчас не показан, но собирался он по тегам: "
+            f"{tags} — по ним ты знаешь, что́ на нём. Сами теги и "
+            "английские слова из них в реплике не упоминай."
+        )
+    desc = (intent or ("ты на откровенном снимке" if explicit
+                       else "ты на своём снимке")).strip()
+    for a, b in (("персонаж ", "ты "), ("персонажа", "тебя"),
+                 ("девушка ", "ты ")):
+        desc = desc.replace(a, b)
+    return f" На снимке: {desc}."
+
+
+def _image_event_note(honorific: str, gender: str, *, has_frame: bool, tags: str,
+                      intent: str, explicit: bool, proactive: bool,
+                      troubled: bool) -> str:
+    parts = [
+        f"(Служебное, не слова ⟪собеседника|собеседницы⟫: твой снимок готов, и ты уже "
+        f"{gpick(gender, 'отправила', 'отправил')} его — кадр в чате, "
+        f"{honorific} видит его прямо сейчас."
+    ]
+    if proactive:
+        parts.append(
+            f" Снимок — твоя инициатива, его никто не просил: тебе "
+            f"{gpick(gender, 'самой', 'самому')} захотелось поделиться этим "
+            "моментом.")
+    parts.append(_image_content_note(gender, has_frame, tags, intent, explicit))
+    if troubled:
+        parts.append(_REACTION_REDELIVERY_NOTE)
+    parts.append(
+        f" Сейчас твоя реплика о готовом кадре: продолжай с того, на чём "
+        f"{gpick(gender, 'остановилась', 'остановился')}, не повторяясь, — в "
+        f"своём характере и по ситуации разговора. Пересказывать кадр по "
+        f"пунктам не нужно — {honorific} видит его ⟪сам⟫. Новый снимок сейчас "
+        f"не делай и не обещай.)")
+    return "".join(parts)
+
+
 def _generate_image_reaction(state: dict, image_path, intent: str = "",
                              ack: str = "", explicit: bool = False,
                              proactive: bool = False, tags: str = "") -> str:
@@ -1060,6 +1471,30 @@ def _generate_image_reaction(state: dict, image_path, intent: str = "",
         break
 
     _cg = gender_of(state.get("character"))
+
+    if getattr(state["client"].backend, "single_request_turn", False):
+        _note = _image_event_note(
+            honorific, _cg, has_frame=img_b64 is not None, tags=tags,
+            intent=intent, explicit=explicit, proactive=proactive,
+            troubled=not proactive and _delivery_was_troubled(dialogue))
+        try:
+            _res = _event_turn(
+                state, _note, image_b64=img_b64, prelude=ack,
+                prelude_header=state.get("pending_image_ack_header"))
+        except Exception as e:
+            print(f"[image-reaction] ход-событие: {type(e).__name__}: {e}")
+            _res = None
+        if _res is not None:
+            reaction, _hdr = _res
+            if _hdr:
+                state["image_reaction_header"] = _hdr
+            reaction = "\n".join(
+                ln for ln in reaction.splitlines()
+                if not _REACTION_TOOLISH_RX.search(ln)).strip()
+            if explicit and not reaction:
+                return static_fallback
+            return reaction
+
     parts = [
         f"Твой снимок готов, и ты уже {gpick(_cg, 'отправила', 'отправил')} "
         f"его: кадр в чате, {honorific} "
@@ -1074,7 +1509,7 @@ def _generate_image_reaction(state: dict, image_path, intent: str = "",
     elif dialogue:
         parts.append(" Снимок — часть вашего разговора.")
         if last_user:
-            parts.append(f" Его последняя реплика: «{last_user[:200]}».")
+            parts.append(f" ⟪Его⟫ последняя реплика: «{last_user[:200]}».")
     if ack:
         _ack_q = ack if len(ack) <= 600 else "…" + ack[-600:]
         parts.append(
@@ -1082,42 +1517,14 @@ def _generate_image_reaction(state: dict, image_path, intent: str = "",
             f"«{_ack_q}» — это уже "
             "отправлено, продолжай с этого места, не повторяясь."
         )
-    if img_b64 is not None:
-        if tags:
-            parts.append(
-                f" Сам кадр приложен, а собирался он по тегам: {tags}. Это "
-                "твоя внутренняя справка о том, что́ на нём на самом деле — "
-                f"сверься с ней, если что-то вышло не так, как ты "
-                f"{gpick(_cg, 'задумывала', 'задумывал')}. "
-                "Сами теги и английские слова из них в реплике не упоминай."
-            )
-        else:
-            parts.append(
-                " Сам кадр приложен — реагируй на то, что реально вышло, даже "
-                f"если вышло не совсем так, как ты "
-                f"{gpick(_cg, 'задумывала', 'задумывал')}."
-            )
-    else:
-        if tags:
-            parts.append(
-                f" Сам кадр тебе сейчас не показан, но собирался он по тегам: "
-                f"{tags} — по ним ты знаешь, что́ на нём. Сами теги и "
-                "английские слова из них в реплике не упоминай."
-            )
-        else:
-            desc = (intent or ("ты на откровенном снимке" if explicit
-                               else "ты на своём снимке")).strip()
-            for a, b in (("персонаж ", "ты "), ("персонажа", "тебя"),
-                         ("девушка ", "ты ")):
-                desc = desc.replace(a, b)
-            parts.append(f" На снимке: {desc}.")
+    parts.append(_image_content_note(_cg, img_b64 is not None, tags, intent, explicit))
     if not proactive and _delivery_was_troubled(dialogue):
         parts.append(_REACTION_REDELIVERY_NOTE)
     parts.append(
         f" Теперь твой ход: ответь так, как {gpick(_cg, 'сама', 'сам')} "
         f"считаешь нужным — в своём "
         f"характере, настроении и по ситуации разговора. Пересказывать кадр "
-        f"по пунктам не нужно — {honorific} видит его сам."
+        f"по пунктам не нужно — {honorific} видит его ⟪сам⟫."
     )
     user_text = "".join(parts)
 
@@ -1207,7 +1614,7 @@ def _generate_nsfw_ack(state: dict, intent: str) -> str:
     for a, b in (("персонаж ", "ты "), ("персонажа", "тебя"), ("девушка ", "ты ")):
         desc = desc.replace(a, b)
     deflect = state["client"].backend.nsfw_needs_deflection
-    _tail = (" Ответь ему КОРОТКО ПЕРЕД снимком: что сейчас сделаешь его / попроси "
+    _tail = (" Ответь ⟪ему⟫ КОРОТКО ПЕРЕД снимком: что сейчас сделаешь его / попроси "
              "чуть подождать, в характере (можно с предвкушением или смущением)." if deflect else
              " Ответь ПЕРЕД снимком в характере — с предвкушением, можно смело и игриво.")
     _cg = gender_of(state.get("character"))
@@ -1241,6 +1648,13 @@ def _generate_nsfw_ack(state: dict, intent: str) -> str:
     return ack
 
 
+_TURN_ENDING_ACTION_KINDS = frozenset({"image", "change_outfit", "end_session"})
+
+
+def _turn_ending_action_pending(actions) -> bool:
+    return any(a.get("kind") in _TURN_ENDING_ACTION_KINDS for a in actions or [])
+
+
 def _order_pending_actions(actions: list[dict]) -> list[dict]:
     return sorted(actions, key=lambda a: 1 if a.get("kind") == "end_session" else 0)
 
@@ -1264,15 +1678,15 @@ def _build_continuation_observation(state: dict, drained_kinds: list[str]) -> di
         f"«{outfit_name}» и {gpick(_cg, 'вернулась', 'вернулся')} к разговору — "
         "портрет уже показывает новый наряд, пользователь его видит. Продолжи "
         "диалог естественной репликой по ситуации и своему характеру — как ты "
-        f"{gpick(_cg, 'вернулась', 'вернулся')} бы к собеседнику, только что "
+        f"{gpick(_cg, 'вернулась', 'вернулся')} бы к ⟪собеседнику⟫, только что "
         "переодевшись. Обязательных фраз "
         "нет: спрашивать мнение о наряде не нужно, если разговор к этому не "
         "располагает. Твоя реплика ПЕРЕД уходом переодеваться уже прозвучала "
-        "и видна собеседнику — НЕ повторяй и не пересказывай её (фраза-уход "
+        "и видна ⟪собеседнику⟫ — НЕ повторяй и не пересказывай её (фраза-уход "
         "дословно второй раз = поломка); сейчас нужна ТОЛЬКО новая реплика-"
         "возвращение. Отдельный снимок (draw) не нужен — портрет уже новый. "
         "change_outfit повторно НЕ вызывай; другие инструменты — только если "
-        "пользователь явно просил что-то ещё, помимо переодевания."
+        "⟪пользователь|собеседница⟫ явно ⟪просил⟫ что-то ещё, помимо переодевания."
     )
     return {"role": "user", "content": f"<tool_response>\n{body}\n</tool_response>"}
 
@@ -1332,12 +1746,12 @@ def _render_semantic_confirmation(state: dict, facts: str) -> str:
         state["persona"], spec=ContextSpec.action_confirmation(),
         memory=state["memory"], dialogue=state["history"].get_messages())
     user = (
-        f"Действие, которое ты только что затеяла для {honorific}, успешно выполнено.\n"
+        f"Действие, которое ты только что ⟨затеяла⟩ для {honorific}, успешно выполнено.\n"
         f"Итог (факт): {facts}\n\n"
         f"Это ФИНАЛЬНОЕ подтверждение пользователю. Сообщи {honorific} КОРОТКО и "
         f"естественно, в своём стиле, что готово — одной фразой, ОБЯЗАТЕЛЬНО с "
-        f"конкретикой из факта выше (что именно сделано). Секунду назад ты уже коротко ответила, "
-        f"что приняла просьбу (см. недавний диалог) — НЕ повторяй ту реплику и НЕ "
+        f"конкретикой из факта выше (что именно сделано). Секунду назад ты уже коротко ⟨ответила⟩, "
+        f"что ⟨приняла⟩ просьбу (см. недавний диалог) — НЕ повторяй ту реплику и НЕ "
         f"начинай теми же словами; здесь добавь именно ИТОГ. Не начинай со своего имени."
     )
     try:
@@ -1383,7 +1797,7 @@ async def _process_semantic_pending(state: dict, ws, loop, action: dict) -> None
             res = await loop.run_in_executor(
                 None,
                 lambda: process_semantic_action(action, llm_chat=_llm_chat, deps=deps))
-            out_msg = res.message
+            out_msg = user_forms_for(state.get("character"), res.message)
             if res.ok and res.facts:
                 conf = await loop.run_in_executor(
                     None, lambda: _render_semantic_confirmation(state, res.facts))
@@ -1446,6 +1860,59 @@ async def _process_pending_actions(state: dict, ws: WebSocket, loop) -> None:
                 pass
             continue
 
+        if kind == "url_read":
+            try:
+                await ws.send_json({"type": "system",
+                                    "text": f"📖 Прочитана страница: {action.get('url', '')}"})
+            except Exception:
+                pass
+            continue
+
+        if kind == "api_called":
+            _times = int(action.get("count", 1) or 1)
+            try:
+                await ws.send_json({"type": "system",
+                                    "text": (f"🔌 Запрос к сайту ({action.get('method', 'GET')}): "
+                                             f"{action.get('url', '')}"
+                                             + (f" ×{_times}" if _times > 1 else ""))})
+            except Exception:
+                pass
+            continue
+        if kind == "image_viewed":
+            try:
+                await ws.send_json({"type": "system",
+                                    "text": f"👁 Просмотрена картинка: {action.get('url', '')}"})
+            except Exception:
+                pass
+            continue
+
+        if kind in ("wake_set", "wake_cancelled"):
+            try:
+                await ws.send_json({"type": "system", "text": _wake.plate_text(action)})
+            except Exception:
+                pass
+            continue
+
+        if kind == "web_permission":
+            try:
+                await ws.send_json({"type": "web_permission",
+                                    "host": action.get("host", "")})
+            except Exception:
+                pass
+            continue
+
+        if kind == "room_change":
+            try:
+                await ws.send_json({"type": "room_change",
+                                    "change_id": action.get("change_id", ""),
+                                    "op": action.get("op", ""),
+                                    "path": action.get("path", ""),
+                                    "owner": action.get("owner", ""),
+                                    "verb": action.get("verb", "")})
+            except Exception:
+                pass
+            continue
+
         if kind == "app_opened":
             try:
                 await ws.send_json({"type": "system",
@@ -1474,7 +1941,8 @@ async def _process_pending_actions(state: dict, ws: WebSocket, loop) -> None:
                     await ws.send_json({"type": "system",
                                         "text": f"🖼 Картинка из интернета ({dom})"})
                     await ws.send_json({"type": "image",
-                                        "url": _register_webimg(url)})
+                                        "url": _register_webimg(
+                                            url, direct=bool(action.get("direct")))})
             except Exception:
                 pass
             continue
@@ -1521,7 +1989,7 @@ async def _process_pending_actions(state: dict, ws: WebSocket, loop) -> None:
             })
             continue
 
-        request = _build_drawing_request(state, intent)
+        request = _build_drawing_request(state, intent, ack=ack)
 
         import time as _img_t
         _img_t0 = _img_t.monotonic()
@@ -1538,10 +2006,14 @@ async def _process_pending_actions(state: dict, ws: WebSocket, loop) -> None:
 
             lifecycle = get_lifecycle()
             async with lifecycle.using():
+                _direct = ({"slots": action["slots"], "remove": action.get("remove") or "",
+                            "out_of_frame": action.get("out_of_frame") or ""}
+                           if action.get("slots") else None)
                 selection = await loop.run_in_executor(
                     None,
                     lambda: pipeline.select_freeform(request, llm_chat=llm_chat,
-                                                     compose=compose_draw),
+                                                     compose=compose_draw,
+                                                     direct=_direct),
                 )
 
             def _swap_to_render():
@@ -1614,6 +2086,7 @@ async def _process_pending_actions(state: dict, ws: WebSocket, loop) -> None:
                 selection.get("tags") or (), selection.get("remove") or ())
             if _nsfw_img:
                 mark_body_context(state)
+                mark_scene_context(state)
                 _quirks_raise(state, "explicit_image")
             _record_snapshot_state(state, selection, request.current_portrait_outfit_id)
             _record_recent_snapshot(state, selection, request.user_intent)
@@ -1689,8 +2162,10 @@ async def _process_pending_actions(state: dict, ws: WebSocket, loop) -> None:
                 })
             _embed_path = path if vision_available(state) else None
             entry = _build_image_history_entry(ack, comment, image_path=_embed_path)
+            _ack_hdr = state.pop("pending_image_ack_header", None)
+            _react_hdr = state.pop("image_reaction_header", None)
             if entry:
-                _hist_add_assistant(state, entry)
+                _hist_add_assistant(state, entry, header=_ack_hdr or _react_hdr)
             await _send_reply_stats(state, ws, _comment_stats)
 
         except Exception as e:
@@ -1826,10 +2301,31 @@ async def _send_reply_stats(state: dict, ws, gen_stats=None) -> None:
         if _tt.get("recall"):
             payload["prep_recall"] = round(_tt["recall"], 2)
         payload["total"] = round(_t_mod.monotonic() - _tt["t0"], 1)
+    _cost = _reply_cost(state)
+    if _cost is not None:
+        payload["cost"] = _cost
     try:
         await ws.send_json(payload)
     except Exception:
         pass
+
+
+def _reply_cost(state: dict, reset: bool = False) -> float | None:
+    client = state.get("client")
+    total = getattr(client, "usage_total", None)
+    cfg = getattr(state.get("config"), "llm", None)
+    if not isinstance(total, dict) or not getattr(cfg, "remote_base", ""):
+        return None
+    spent = float(total.get("cost") or 0.0)
+    mark = float(state.get("_reply_cost_mark") or 0.0)
+    state["_reply_cost_mark"] = spent
+    from llm import cloud as _cloud
+    if reset:
+        _cloud.log_usage(kind="turn_start")
+        return None
+    delta = spent - mark
+    _cloud.log_usage(kind="reply", cost=round(delta, 5))
+    return round(delta, 5) if delta > 0 else None
 
 
 _last_vram_probe_ts: float = 0.0
@@ -1873,7 +2369,26 @@ def _trace_result_short(name: str, result_short: str) -> str:
     if name in _SEARCH_TRACE_TOOLS:
         return ("(выдача была показана тебе в тот момент и УСТАРЕЛА — для "
                 "нового показа сделай НОВЫЙ поиск)")
+    if name == "read_file":
+        return ("(файл был прочитан в тот момент; его текста здесь нет — нужен "
+                "снова, прочитай read_file)")
     return result_short
+
+
+_TRACE_TEXT_CAP = 4000
+
+
+def _trace_arguments(name: str, arguments):
+    if name not in ("write_file", "edit_file") or not isinstance(arguments, dict):
+        return arguments
+    out = dict(arguments)
+    for key in ("content", "old", "new"):
+        value = out.get(key)
+        if isinstance(value, str) and len(value) > _TRACE_TEXT_CAP:
+            out[key] = (value[:_TRACE_TEXT_CAP]
+                        + f"\n…(в истории текст сокращён: всего {len(value)} символов, "
+                          "целиком он в файле)")
+    return out
 
 
 _IMAGE_ACTION_TOOLS = frozenset({"draw", "show_image", "search_anime_art",
@@ -1930,10 +2445,10 @@ def _recent_image_delivered(history, max_user_turns: int = 3) -> bool:
 def _fake_action_nudge(gender: str, delivered_recently: bool = False) -> str:
     if delivered_recently:
         return (
-            f"(служебное, Господин этого не видит: в этой реплике ты "
+            f"(служебное, ⟪Господин⟫ этого не видит: в этой реплике ты "
             f"{gpick(gender, 'описала', 'описал')} отправку НОВОГО снимка/картинки "
-            "ТЕКСТОМ — так ничего не отправляется, нового изображения Господин НЕ "
-            "получил. Прежний снимок, уже доставленный в чат, на месте — о нём "
+            "ТЕКСТОМ — так ничего не отправляется, нового изображения ⟪Господин⟫ НЕ "
+            "⟪получил⟫. Прежний снимок, уже доставленный в чат, на месте — о нём "
             "говорить можно. Отправить ещё один = вызвать инструмент draw (intent = "
             "что на снимке); показать найденную в интернете картинку = поиск "
             "(search_anime_art/search_images) и show_image(number=N) из СВЕЖЕЙ "
@@ -1941,9 +2456,9 @@ def _fake_action_nudge(gender: str, delivered_recently: bool = False) -> str:
             "изображения. Ответь заново.)"
         )
     return (
-        f"(служебное, Господин этого не видит: ты "
+        f"(служебное, ⟪Господин⟫ этого не видит: ты "
         f"{gpick(gender, 'описала', 'описал')} отправку снимка/картинки "
-        "ТЕКСТОМ — так ничего не отправляется, Господин НЕ получил изображения. "
+        "ТЕКСТОМ — так ничего не отправляется, ⟪Господин⟫ НЕ ⟪получил⟫ изображения. "
         "Реально отправить свой снимок = вызвать инструмент draw (intent = что на "
         "снимке). Показать найденную в интернете картинку = поиск "
         "(search_anime_art/search_images) и show_image(number=N) из СВЕЖЕЙ выдачи. "
@@ -2035,26 +2550,26 @@ def _draw_trigger_in(text: str) -> bool:
 
 def _draw_reask_nudge(gender: str) -> str:
     return (
-        "(служебное, Господин этого не видит: он УЖЕ попросил снимок — согласие "
+        "(служебное, ⟪Господин⟫ этого не видит: ⟪он⟫ УЖЕ ⟪попросил⟫ снимок — согласие "
         "есть, переспрашивать «сделать ли?» не нужно, со стороны это выглядит как "
-        "отказ. Вызови draw прямо сейчас; intent возьми из слов Господина, "
+        "отказ. Вызови draw прямо сейчас; intent возьми из слов ⟪Господина|Госпожи⟫, "
         f"недостающие детали образа реши {gpick(gender, 'сама', 'сам')} "
         "по своему вкусу. Ответь заново.)"
     )
 
 def _consent_draw_nudge(gender: str) -> str:
     return (
-        f"(служебное, Господин этого не видит: ты "
+        f"(служебное, ⟪Господин⟫ этого не видит: ты "
         f"{gpick(gender, 'сама предложила', 'сам предложил')} снимок, и "
-        "Господин только что согласился — выполни обещанное: вызови draw прямо "
+        "⟪Господин⟫ только что ⟪согласился⟫ — выполни обещанное: вызови draw прямо "
         f"сейчас, intent = то, что ты "
         f"{gpick(gender, 'предлагала', 'предлагал')}. "
         "Не переспрашивай. Ответь заново.)"
     )
 
 _MEMORY_REFUSAL_NUDGE = (
-    "(служебное, Господин этого не видит: прежде чем отвечать «не помню» — "
-    "поищи в памяти: вызови search_memory с запросом по словам Господина "
+    "(служебное, ⟪Господин⟫ этого не видит: прежде чем отвечать «не помню» — "
+    "поищи в памяти: вызови search_memory с запросом по словам ⟪Господина|Госпожи⟫ "
     "(имя, тема, событие). «Не помню» допустимо ТОЛЬКО после пустого поиска. "
     "Ответь заново.)"
 )
@@ -2238,8 +2753,12 @@ def _mood_meta(state: dict) -> dict | None:
             "intensity": float(getattr(idy, "mood_intensity", 0.0) or 0.0)}
 
 
-def _hist_add_assistant(state: dict, text: str) -> None:
-    state["history"].add("assistant", text, mood=_mood_meta(state))
+def _hist_add_assistant(state: dict, text: str, header: str | None = None) -> None:
+    meta = _mood_meta(state)
+    header = (header or "").strip()
+    if meta is not None and header and header.lower() != "нет":
+        meta = dict(meta, header=header)
+    state["history"].add("assistant", text, mood=meta)
     _stats_bump(state, "messages_assistant")
     _stats_session_tick(state)
     _achievements_check(state)
@@ -2342,6 +2861,103 @@ def _stats_on_session_end(state: dict) -> None:
     st["moods"] = moods
 
 
+def _memory_static_index(memory) -> str:
+    if memory is None or not getattr(memory, "records", None):
+        return ""
+    try:
+        from memory import retrieval as _rt
+        return _rt.build_static_index(memory)
+    except Exception as e:
+        print(f"[retrieval] оглавление памяти: {type(e).__name__}: {e}")
+        return ""
+
+
+def _session_static(s: dict, key: str, build):
+    hist = s.get("history")
+    token = (s.get("character_id"), id(hist), getattr(hist, "session_seq", 0))
+    box = s.get("_session_static")
+    if not isinstance(box, dict) or box.get("_token") != token:
+        box = s["_session_static"] = {"_token": token}
+    if key not in box:
+        box[key] = build()
+    return box[key]
+
+
+_STATIC_BLOCK_RX = re.compile(r"^<([а-яёa-z_]+)>\n.*?\n</\1>$", re.S | re.M)
+
+
+def _note_static_drift(s: dict, static: str) -> None:
+    import hashlib
+    hist = s.get("history")
+    token = (s.get("character_id"), id(hist), getattr(hist, "session_seq", 0))
+    blocks = {m.group(1): hashlib.md5(m.group(0).encode("utf-8")).hexdigest()
+              for m in _STATIC_BLOCK_RX.finditer(static or "")}
+    prev = s.get("_static_blocks")
+    s["_static_blocks"] = (token, blocks)
+    if not prev or prev[0] != token:
+        return
+    old = prev[1]
+    changed = [k for k in blocks if old.get(k) != blocks[k]] + [k for k in old if k not in blocks]
+    if changed:
+        print(f"[prompt] static changed since last turn (prefix cache miss): "
+              f"{', '.join('<' + k + '>' for k in changed)}")
+        from llm import cloud as _cloud
+        _cloud.log_usage(kind="static_changed", blocks=changed)
+
+
+def _note_window_shift(s: dict) -> None:
+    hist = s.get("history")
+    msgs = getattr(hist, "messages", None) or []
+    token = (s.get("character_id"), id(hist), getattr(hist, "session_seq", 0))
+    first = id(msgs[0]) if msgs else None
+    prev = s.get("_window_first")
+    s["_window_first"] = (token, first)
+    if not prev or prev[0] != token or prev[1] is None or prev[1] == first:
+        return
+    print("[prompt] history window shifted since last turn (prefix cache miss "
+          "past the system prompt)")
+    from llm import cloud as _cloud
+    _cloud.log_usage(kind="window_shift", window_tokens=hist.window_tokens(),
+                     budget=hist.max_tokens)
+
+
+def _apply_mood_verdict(s: dict, appraised, source: str = "appraisal") -> None:
+    _idy = s["identity"]
+    _kind = _ms = _mi = _mt = _mr = None
+    if appraised is not None:
+        _kind, _ms, _mi, _mt, _mr = appraised
+        _floor = _aftereffect_mood_floor(s)
+        if not _aftereffects.allows_mood(_floor, _ms):
+            print(f"[aftereffect] {s.get('character_id','?')}: вердикт "
+                  f"{_ms!r} отброшен полом {_floor!r}")
+            appraised = None
+    if appraised is not None and _kind == "reaction":
+        _idy.reaction_state = _ms
+        _idy.reaction_intensity = _mi
+        _idy.reaction_reason = _mr or ""
+        print(f"[mood] {s.get('character_id','?')}: {_ms} ({_mi:.2f})"
+              f"{f' — {_mr}' if _mr else ''} [реакция, 1 ход]")
+        return
+    _verdict = (_ms, _mi, _mr) if appraised is not None else None
+    _fading = bool(getattr(_idy, "mood_fading", False))
+    if _verdict is None and not _fading:
+        return
+    _prev_bg = (_idy.mood_state or "").strip()
+    _ms, _mi, _mr, _idy.mood_fading = mood_mod.settle(
+        _idy.mood_state, _idy.mood_intensity, _idy.mood_reason,
+        _verdict, _fading)
+    _idy.mood_state = _ms
+    _idy.mood_intensity = _mi
+    _idy.mood_updated_at = _mt if appraised is not None else time.time()
+    _idy.mood_reason = _mr
+    if _ms != _prev_bg:
+        s["pending_mood_marker"] = (_prev_bg, _ms)
+        _idy.mood_shift_from = _prev_bg or mood_mod.NEUTRAL
+    print(f"[mood] {s.get('character_id','?')}: {_ms} ({_mi:.2f})"
+          f"{f' — {_mr}' if _mr else ''}"
+          f"{' [отходит]' if _idy.mood_fading else ''} [{source}]")
+
+
 def _flush_mood_marker(state: dict) -> None:
     mk = state.pop("pending_mood_marker", None)
     if not mk:
@@ -2361,8 +2977,15 @@ _WEBIMG_CAP = 300
 _WEBIMG_MAX_BYTES = 30 * 1024 * 1024
 
 
-def _register_webimg(url: str) -> str:
+_WEBIMG_DIRECT: set[str] = set()
+
+
+def _register_webimg(url: str, direct: bool = False) -> str:
     from urllib.parse import quote
+    if direct:
+        _WEBIMG_DIRECT.add(url)
+        if len(_WEBIMG_DIRECT) > _WEBIMG_CAP:
+            _WEBIMG_DIRECT.intersection_update(_WEBIMG_ALLOW)
     _WEBIMG_ALLOW[url] = time.time()
     if len(_WEBIMG_ALLOW) > _WEBIMG_CAP:
         for old in sorted(_WEBIMG_ALLOW, key=_WEBIMG_ALLOW.get)[
@@ -2377,6 +3000,16 @@ def get_webimg(u: str):
         return Response(status_code=403, content=b"not in allowlist")
     from urllib.parse import urlparse as _up
     host = _up(u).hostname or "?"
+    if u in _WEBIMG_DIRECT:
+        try:
+            from services.web import fetch_image
+            img = fetch_image(u)
+        except Exception as e:
+            print(f"[webimg] {host}: не скачалось — {type(e).__name__}: {e}")
+            return Response(status_code=502, content=b"fetch failed")
+        return Response(content=img["data"], media_type=img["ctype"],
+                        headers={"Cache-Control": "max-age=86400",
+                                 "Accept-Ranges": "none"})
     try:
         import httpx
         r = httpx.get(u, timeout=20.0, follow_redirects=True,
@@ -2399,6 +3032,25 @@ def get_webimg(u: str):
     return Response(content=r.content, media_type=ctype,
                     headers={"Cache-Control": "max-age=86400",
                              "Accept-Ranges": "none"})
+
+
+@app.post("/api/web/permission")
+async def web_permission(payload: dict | None = None):
+    from services import web_permissions as _perms
+    host = _perms.normalize_host((payload or {}).get("host"))
+    if not host:
+        return JSONResponse({"error": "bad host"}, status_code=400)
+    allow = bool((payload or {}).get("allow"))
+    if not (_perms.allow(host) if allow else _perms.deny(host)):
+        return JSONResponse({"error": "not saved"}, status_code=500)
+    print(f"[web] запросы с телом на {host}: {'разрешены' if allow else 'запрещены'}")
+    return {"host": host, "allowed": allow, "hosts": _perms.allowed_hosts()}
+
+
+@app.get("/api/web/permissions")
+async def web_permissions_list():
+    from services import web_permissions as _perms
+    return {"hosts": _perms.allowed_hosts()}
 
 
 async def _send_pending_portrait_reveal(state: dict, ws) -> None:
@@ -2599,6 +3251,7 @@ async def _regenerate_portrait(state: dict, ws: WebSocket | None, loop,
         choose_result, request = build_portrait_request_and_choice(
             character_id=character_id,
             character_name=character.name,
+            character_pair=pair_of(character),
             character_archetypes=state["persona"].archetypes,
             base_appearance=appearance_with_mood_extras(
                 base_appearance, drawing.renderer_id, "ровное"),
@@ -2842,6 +3495,7 @@ async def _generate_mood_portraits(state: dict, ws: WebSocket | None, loop,
                 choose_result, request = build_portrait_request_and_choice(
                     character_id=character_id,
                     character_name=character.name,
+                    character_pair=pair_of(character),
                     character_archetypes=state["persona"].archetypes,
                     base_appearance=appearance_with_mood_extras(
                         base_appearance, drawing.renderer_id, mood_name),
@@ -2984,6 +3638,7 @@ async def _render_outfit_step(state: dict, outfit_id: str, step: str,
         choose_result, request = build_portrait_request_and_choice(
             character_id=character_id,
             character_name=character.name,
+            character_pair=pair_of(character),
             character_archetypes=state["persona"].archetypes,
             base_appearance=appearance_with_mood_extras(
                 base_appearance, drawing.renderer_id, _mood_key),
@@ -3123,10 +3778,15 @@ async def _prepare_outfit_now(state: dict, ws: WebSocket | None, loop,
             f"~по минуте каждый) — чат пока недоступен...")})
     try:
         await loop.run_in_executor(None, _llama_mgr.stop)
+        gone = False
         try:
             while True:
                 step = wardrobe.next_step(outfit_id)
                 if step is None:
+                    break
+                cat = state.get("drawing_catalog")
+                if cat is not None and outfit_id not in cat.outfits:
+                    gone = True
                     break
                 await _render_outfit_step(state, outfit_id, step, seed, loop)
                 wardrobe.mark_step(outfit_id, step)
@@ -3136,6 +3796,15 @@ async def _prepare_outfit_now(state: dict, ws: WebSocket | None, loop,
                     None, lambda: (_release_comfy(), _llama_mgr.start()))
             except Exception:
                 pass
+        if gone:
+            wardrobe.dequeue(outfit_id)
+            print(f"[wardrobe] {outfit_id}: костюма больше нет в каталоге — "
+                  f"подготовка остановлена")
+            if ws:
+                await ws.send_json({"type": "system", "text": (
+                    "⚠️ Подготовка остановлена: этого наряда больше нет в "
+                    "каталоге (аддон выключен).")})
+            return
         await _align_outfit_set(state, outfit_id, loop)
         wardrobe.mark_prepared(outfit_id)
         outfit = (state.get("drawing_catalog").outfits.get(outfit_id)
@@ -3508,7 +4177,9 @@ async def post_wardrobe_prepare(payload: dict):
     outfit_id = str(payload.get("outfit_id") or "").strip()
     catalog = s.get("drawing_catalog")
     wardrobe = _get_wardrobe(s)
-    if not outfit_id or catalog is None or outfit_id not in catalog.outfits:
+    if (not outfit_id or catalog is None or outfit_id not in catalog.outfits
+            or not pair_allows(getattr(catalog.outfits[outfit_id], "pairs", None),
+                               pair_of(s.get("character")))):
         return {"error": f"неизвестный костюм {outfit_id!r}"}
     if wardrobe is None:
         return {"error": "персонаж не загружен"}
@@ -3535,7 +4206,9 @@ async def post_wardrobe_regenerate(payload: dict):
     outfit_id = str(payload.get("outfit_id") or "").strip()
     catalog = s.get("drawing_catalog")
     wardrobe = _get_wardrobe(s)
-    if not outfit_id or catalog is None or outfit_id not in catalog.outfits:
+    if (not outfit_id or catalog is None or outfit_id not in catalog.outfits
+            or not pair_allows(getattr(catalog.outfits[outfit_id], "pairs", None),
+                               pair_of(s.get("character")))):
         return {"error": f"неизвестный костюм {outfit_id!r}"}
     if wardrobe is None:
         return {"error": "персонаж не загружен"}
@@ -3612,7 +4285,8 @@ def _outfit_hairstyle_note(state: dict, outfit) -> str:
     return f"Причёска под этот наряд: {human} (не твоя обычная укладка)."
 
 
-def _get_current_outfit_label(state: dict, outfit_id: str | None = None) -> str | None:
+def _get_current_outfit_label(state: dict, outfit_id: str | None = None,
+                              part: str = "all") -> str | None:
     if outfit_id is None:
         outfit_id = state.get("runtime_portrait_outfit_id")
     is_default = False
@@ -3635,6 +4309,8 @@ def _get_current_outfit_label(state: dict, outfit_id: str | None = None) -> str 
     hs_note = _outfit_hairstyle_note(state, outfit)
     if hs_note:
         line += f" {hs_note}"
+    seq: list[tuple[str, str]] = [("now", line)]
+    _split = part != "all"
     try:
         from services.self_styling import describe, styling_state
         _nsfw_on = False
@@ -3645,55 +4321,86 @@ def _get_current_outfit_label(state: dict, outfit_id: str | None = None) -> str 
         _stl = describe(styling_state(state.get("identity")),
                         include_intimate=_nsfw_on)
         if _stl:
-            line += (f" Твой стайлинг поверх базовой внешности (эти теги идут "
-                     f"в твои снимки, сохраняется между сессиями): {_stl}.")
+            seq.append(("now", f" Твой стайлинг поверх базовой внешности (эти теги идут "
+                               f"в твои снимки, сохраняется между сессиями): {_stl}."))
         else:
-            line += (" Стайлинга поверх базовой внешности сейчас нет — "
-                     "обычная укладка, без украшений и макияжа.")
+            seq.append(("now", " Стайлинга поверх базовой внешности сейчас нет — "
+                               "обычная укладка, без украшений и макияжа."))
         try:
             from services import gacha as _gacha
             _idy = state.get("identity")
             if _gacha.has_gacha(_idy):
                 _new = _gacha.unworn_unlocked(_idy, allow_nsfw=_nsfw_on)
-                if _new:
-                    line += (" Открыто для тебя, но пока не надето: "
-                             + ", ".join(_gacha.item_hint(_idy, t) for t in _new)
-                             + " — можешь надеть, когда захочешь.")
-                line += (" У вещей свои открытые цвета: в скобках — какой один, "
-                         "сколько (4c) или все; носить можно только открытый. "
-                         "Какие цвета у вещи — style_self(options=\"<вещь>\"), всё "
-                         "открытое в одном цвете — options=\"<цвет>\"; цвет наугад "
-                         "не называй, проверь.")
                 _sph = _gacha.spheres(_idy)
+                if _split or getattr(state["config"].llm, "remote_base", ""):
+                    _snap = _session_static(state, "gacha_unworn",
+                                            lambda: (list(_new), _sph))
+                    _live = set(_new)
+                    _new = (list(_snap[0]) if _split
+                            else [t for t in _snap[0] if t in _live])
+                    _sph = _snap[1]
+                if _new:
+                    seq.append(("rules", (" Открыто для тебя, но на начало разговора не надето: "
+                                          if _split else
+                                          " Открыто для тебя, но пока не надето: ")
+                                + ", ".join(_gacha.item_hint(_idy, t) for t in _new)
+                                + " — можешь надеть, когда захочешь."))
+                seq.append(("rules", " У вещей свои открытые цвета: в скобках — какой один, "
+                            "сколько (4c) или все; носить можно только открытый. "
+                            "Какие цвета у вещи — style_self(options=\"<вещь>\"), всё "
+                            "открытое в одном цвете — options=\"<цвет>\"; цвет наугад "
+                            "не называй, проверь."))
                 if _sph:
-                    line += (f" Сфер изменения накоплено: {_sph} — каждая открывает "
-                             "один новый цвет вещи, которая уже есть; тратит их "
-                             f"{_effective_honorific(state)} в гардеробе, не ты.")
+                    seq.append(("rules", f" Сфер изменения накоплено: {_sph} — каждая открывает "
+                                "один новый цвет вещи, которая уже есть; тратит их "
+                                f"{_effective_honorific(state)} в гардеробе, не ты."))
                 _innate = _gacha.innate_cores(_idy)
                 if _innate:
-                    line += (f" Часть образа у тебя своя от рождения ({len(_innate)} "
-                             "укладок и видов макияжа открыты сразу, без билетов) — "
-                             "их видно в style_self(options=...).")
-                line += (" Носить можно только открытое: новое выпадает из "
-                         f"билетов удачи, которые вы с {_effective_honorific(state)} "
-                         "открываете вместе в чате — маленькая лотерея на двоих, "
-                         "что выпадет, не знает никто; сама ты билеты не крутишь. "
-                         "style_self показывает только доступное.")
+                    seq.append(("rules", f" Часть образа у тебя своя от рождения ({len(_innate)} "
+                                "укладок и видов макияжа открыты сразу, без билетов) — "
+                                "их видно в style_self(options=...)."))
+                seq.append(("rules", " Носить можно только открытое: новое выпадает из "
+                            f"билетов удачи, которые вы с {_effective_honorific(state)} "
+                            "открываете вместе в чате — маленькая лотерея на двоих, "
+                            "что выпадет, не знает никто; ⟨сама⟩ ты билеты не крутишь. "
+                            "style_self показывает только доступное."))
         except Exception:
             pass
-        line += (" Стайлинг меняется инструментом style_self в любой момент — "
-                 "по просьбе или по твоему желанию: укладка в рамках твоей "
-                 "длины волос, украшения, макияж; style_self(options=\"hair\"|"
-                 "\"makeup\"|\"accessories\") покажет варианты, reset вернёт "
-                 "обычный вид, reset_full снимет всё (волосы прямые распущенные).")
+        seq.append(("rules", " Стайлинг меняется инструментом style_self в любой момент — "
+                    "по просьбе или по твоему желанию: укладка в рамках твоей "
+                    "длины волос, украшения, макияж; style_self(options=\"hair\"|"
+                    "\"makeup\"|\"accessories\") покажет варианты, reset вернёт "
+                    "обычный вид, reset_full снимет всё (волосы прямые распущенные)."))
     except Exception:
         pass
-    line += (" Наряд и стайлинг видны на твоём портрете — упоминай их в "
-             "разговоре естественно, не в каждом сообщении.")
+    seq.append(("rules", " Наряд и стайлинг видны на твоём портрете — упоминай их в "
+                "разговоре естественно, не в каждом сообщении."))
     if not is_default:
-        line += (" Наряд держится до конца сессии или следующего change_outfit "
-                 "— потом вернёшься в свой обычный.")
-    return line
+        seq.append(("now", " Наряд держится до конца сессии или следующего change_outfit "
+                    "— потом вернёшься в свой обычный."))
+    if part == "now":
+        return "".join(t for k, t in seq if k == "now").strip()
+    if part == "rules":
+        return (_LOOK_POINTER + "".join(t for k, t in seq if k == "rules")).strip()
+    return "".join(t for _, t in seq)
+
+
+_LOOK_POINTER = (
+    "Что на тебе сейчас — наряд, причёска от него и стайлинг — приходит блоком "
+    "<сейчас_надето> вместе с репликой ⟪собеседника|собеседницы⟫, он свежий на каждый ход. "
+    "Числа и списки в этом блоке — на начало разговора: точное состояние "
+    "показывают list_outfits() и style_self(options=…).")
+
+
+def _look_in_tail(state: dict) -> bool:
+    return bool(getattr(getattr(state.get("client"), "backend", None),
+                        "look_in_tail", False))
+
+
+def _look_note(state: dict, outfit_id: str | None = None) -> str | None:
+    if _look_in_tail(state):
+        return _get_current_outfit_label(state, outfit_id, part="now")
+    return _get_current_outfit_label(state)
 
 
 def _release_comfy() -> None:
@@ -3831,6 +4538,8 @@ def vision_available(state: dict) -> bool:
     config = state.get("config")
     if config is None:
         return False
+    if (getattr(config.llm, "remote_base", "") or "").strip():
+        return bool(getattr(config.llm, "remote_vision", False))
     mmproj = (getattr(config.llm, "server_mmproj", "") or "").strip()
     if not mmproj:
         return False
@@ -3845,13 +4554,19 @@ def _image_data_url(image: str) -> str:
     return image if image.startswith("data:") else f"data:image/jpeg;base64,{image}"
 
 
-def _get_drawing_boundaries(state: dict) -> str | None:
+def _get_drawing_boundaries(state: dict, _frozen: bool = False) -> str | None:
     if not drawing_available(state):
         return None
     catalog = state.get("drawing_catalog")
     config = state.get("config")
     if not catalog or not config:
         return None
+    if _look_in_tail(state) and not _frozen:
+        key = ("wardrobe_block", getattr(config.drawing, "max_rating", ""),
+               getattr(state.get("persona"), "tier", ""),
+               state.get("character_default_outfit_id"))
+        return _session_static(
+            state, key, lambda: _get_drawing_boundaries(state, _frozen=True))
     try:
         from drawing import format_chat_boundaries
         from persona.evolution import compute_relationship_tier
@@ -3874,8 +4589,10 @@ def _get_drawing_boundaries(state: dict) -> str | None:
             character_blocked_tags=list(outfit_policy.blocked_tags) if outfit_policy else None,
             wardrobe=_get_wardrobe(state),
             default_outfit_id=state.get("character_default_outfit_id"),
-            outfit_label=_get_current_outfit_label(state),
+            outfit_label=(_get_current_outfit_label(state, part="rules")
+                          if _frozen else _get_current_outfit_label(state)),
             honorific=getattr(state.get("persona"), "honorific", "") or "Господин",
+            outfit_in_tail=_frozen,
         )
     except Exception as e:
         print(f"[drawing] boundaries build failed: {e}")
@@ -4153,19 +4870,310 @@ def _setup_choice() -> str:
 @app.get("/api/setup/status")
 async def setup_status_endpoint():
     from services import setup as _setup_mod
-    return _setup_mod.setup_status(PROJECT_ROOT, _setup_choice())
+    st = _setup_mod.setup_status(PROJECT_ROOT, _setup_choice())
+    st["cloud"] = _cloud_info()
+    st["user_gender"] = _user_gender_setting()
+    return st
+
+
+def _user_gender_setting() -> str:
+    value = str(getattr(_app_config, "user_gender", "") or "").strip().lower()
+    return value if value in ("male", "female") else ""
+
+
+def _remember_user_gender(value) -> bool:
+    value = str(value or "").strip().lower()
+    if value not in ("male", "female") or _app_config is None:
+        return False
+    if value != _user_gender_setting():
+        apply_and_save(_app_config, {"user.gender": value}, PROJECT_ROOT)
+        print(f"[setup] обращение к пользователю: {value}")
+    return True
+
+
+def _cloud_key_info() -> dict:
+    from config import model_label
+    from llm import cloud as _cloud
+    cfg = getattr(_app_config, "llm", None)
+    if cfg is None or not _cloud.is_remote(cfg):
+        return {"active": False, "key_present": False}
+    return {"active": True,
+            "key_present": bool(_cloud.api_key(cfg.remote_key_env)),
+            "provider": _cloud.provider_name(cfg),
+            "model": model_label(cfg.model_choice)}
+
+
+def _cloud_endpoints() -> list[dict]:
+    import config as _cfgmod
+    from llm import cloud as _cloud
+    llm = getattr(_app_config, "llm", None)
+    if llm is None:
+        return []
+    _cfgmod.seed_cloud_endpoints(llm, lambda env: bool(_cloud.api_key(env)))
+    return _cfgmod.cloud_endpoints(llm)
+
+
+def _stored_cloud_key(base: str) -> str:
+    import config as _cfgmod
+    from llm import cloud as _cloud
+    llm = getattr(_app_config, "llm", None)
+    if llm is None:
+        return ""
+    _cloud_endpoints()
+    env = _cfgmod.cloud_key_saved_for(llm, base)
+    return _cloud.api_key(env) if env else ""
+
+
+def _cloud_endpoint_rows(active_base: str = "") -> list[dict]:
+    import config as _cfgmod
+    from llm import cloud as _cloud
+    eps = _cloud_endpoints()
+    hosts = [_cfgmod.cloud_host(e["base"]) for e in eps]
+    rows = []
+    for e, host in zip(eps, hosts):
+        required = _cloud.needs_key(e["base"])
+        present = bool(_cloud.api_key(e["key_env"]))
+        rows.append({
+            "base": e["base"],
+            "label": host if hosts.count(host) == 1 else e["base"].split("://", 1)[-1],
+            "key_present": present,
+            "key_required": required,
+            "ready": present or not required,
+            "model": e["model"], "profile": e["family"], "vision": e["vision"],
+            "current": bool(active_base) and e["base"].lower() == active_base.lower(),
+        })
+    return rows
+
+
+def _cloud_recommended(base: str, names: list[str]) -> list[dict]:
+    import config as _cfgmod
+    by_lower = {n.lower(): n for n in names}
+    out = []
+    for key, hint in _cfgmod.CLOUD_OFFERS.items():
+        spec = _cfgmod.LLM_MODELS.get(key) or {}
+        remote = spec.get("remote") or {}
+        if _cfgmod.normalize_cloud_base(remote.get("base", "")).lower() != base.lower():
+            continue
+        name = by_lower.get(str(remote.get("model", "")).lower())
+        if name and all(r["id"] != name for r in out):
+            out.append({"id": name, "hint": hint,
+                        "label": re.sub(r"\s*\([^)]*\)\s*$", "", spec.get("label") or key)})
+    return out
+
+
+def _cloud_info() -> dict:
+    import config as _cfgmod
+    from llm import cloud as _cloud
+    info = _cloud_key_info()
+    llm = getattr(_app_config, "llm", None)
+    active = bool(info.get("active"))
+    base = model_id = ""
+    if llm is not None:
+        base = llm.remote_base if active else getattr(llm, "cloud_base", "")
+        model_id = llm.remote_model if active else getattr(llm, "cloud_model", "")
+    base = _cfgmod.normalize_cloud_base(base)
+    key_required = _cloud.needs_key(base) if base else True
+    info.update({
+        "key_required": key_required,
+        "key_ok": bool(info.get("key_present")) or (active and not key_required),
+        "base": base,
+        "model_id": model_id,
+        "profile": getattr(llm, "cloud_family", "") if llm is not None else "",
+        "vision": getattr(llm, "cloud_vision", "") if llm is not None else "",
+        "endpoints": _cloud_endpoint_rows(base if active else ""),
+        "profiles": [{"value": p["family"], "label": p["label"]}
+                     for p in _cfgmod.CLOUD_PROFILES],
+    })
+    return info
+
+
+@app.get("/api/cloud")
+async def get_cloud_info():
+    return _cloud_info()
+
+
+@app.post("/api/cloud/models")
+async def cloud_models(payload: dict | None = None):
+    import config as _cfgmod
+    from llm import cloud as _cloud
+    p = payload or {}
+    base = _cfgmod.normalize_cloud_base(str(p.get("base") or ""))
+    if not _cfgmod.valid_cloud_base(base) or len(base) > 500:
+        return {"ok": False, "field": "base", "error": _CLOUD_BASE_HINT}
+    key = str(p.get("key") or "").strip()
+    if key and (len(key) > 4096 or any(ch.isspace() for ch in key)):
+        return {"ok": False, "field": "key", "error": _CLOUD_KEY_HINT}
+    key = key or _stored_cloud_key(base)
+    if not key and _cloud.needs_key(base):
+        return {"ok": False, "field": "key", "error": "Сначала введите ключ API."}
+    verdict, ids = await asyncio.get_event_loop().run_in_executor(
+        None, lambda: _cloud.probe(base, key))
+    if verdict is False:
+        return {"ok": False, "field": "key",
+                "error": f"{_cloud.base_name(base)} не принял этот ключ. "
+                         "Проверьте, что он скопирован целиком."}
+    if verdict is None or not ids:
+        return {"ok": False, "error": "Список моделей получить не удалось — "
+                                      "название можно ввести вручную."}
+    names = sorted(set(ids), key=str.lower)[:1000]
+    return {"ok": True, "models": names, "recommended": _cloud_recommended(base, names)}
+
+
+_CLOUD_BASE_HINT = ("Адрес должен начинаться с https:// или http:// — "
+                    "например, https://api.example.com/v1.")
+_CLOUD_KEY_HINT = "Вставьте ключ целиком, одной строкой без пробелов."
+
+
+async def _switch_to_cloud(choice: str) -> dict:
+    from config import LLM_MODELS, apply_model_choice, remember_model_choice
+    from llm.backends import get_backend
+    cfg = _app_config
+    s = _state if (_state and _state.get("client") is not None) else None
+    if s is not None and choice != cfg.llm.model_choice:
+        return await _apply_model_switch(s, choice)
+    if s is not None and s.get("session_processing"):
+        return {"error": "идёт генерация — подключите модель, когда освободится"}
+    apply_model_choice(cfg, choice)
+    remember_model_choice(cfg, choice)
+    if s is not None:
+        if s.get("history") is not None:
+            _sync_history_window(s)
+        try:
+            s["client"].backend = get_backend(cfg.llm.family)
+            s["client"].fast_post_session = bool(LLM_MODELS[choice].get("fast_post", False))
+            s["client"].fast_live_rounds = bool(LLM_MODELS[choice].get("fast_live", False))
+        except Exception as e:
+            print(f"[cloud] client update failed: {e}")
+    apply_and_save(cfg, {"llm.model_choice": choice}, PROJECT_ROOT)
+    return {"ok": True, "current": choice}
+
+
+@app.post("/api/cloud/connect")
+async def cloud_connect(payload: dict | None = None):
+    import config as _cfgmod
+    from llm import cloud as _cloud
+    cfg = _app_config
+    if cfg is None:
+        return JSONResponse({"error": "приложение ещё запускается"}, status_code=503)
+    p = payload or {}
+    base = _cfgmod.normalize_cloud_base(str(p.get("base") or ""))
+    model = str(p.get("model") or "").strip()
+    key = str(p.get("key") or "").strip()
+    family = str(p.get("profile") or "").strip().lower()
+    vision = str(p.get("vision") or "").strip().lower()
+    if not _cfgmod.valid_cloud_base(base) or len(base) > 500:
+        return {"ok": False, "field": "base", "error": _CLOUD_BASE_HINT}
+    if not model or len(model) > 200 or any(ch.isspace() for ch in model):
+        return {"ok": False, "field": "model",
+                "error": "Укажите название модели так, как оно записано у провайдера, "
+                         "без пробелов."}
+    if key and (len(key) > 4096 or any(ch.isspace() for ch in key)):
+        return {"ok": False, "field": "key", "error": _CLOUD_KEY_HINT}
+    if family not in {x["family"] for x in _cfgmod.CLOUD_PROFILES}:
+        family = ""
+    if vision not in ("on", "off"):
+        vision = ""
+    name = _cloud.base_name(base)
+    use_key = key or _stored_cloud_key(base)
+    if not use_key and _cloud.needs_key(base):
+        return {"ok": False, "field": "key", "error": f"Нужен ключ API: {name}."}
+    verdict, ids = await asyncio.get_event_loop().run_in_executor(
+        None, lambda: _cloud.probe(base, use_key))
+    if verdict is False:
+        return {"ok": False, "field": "key",
+                "error": f"{name} не принял этот ключ. Проверьте, что он скопирован целиком."}
+    llm = cfg.llm
+    listed = _cfgmod.cloud_endpoints(llm)
+    try:
+        entry = _cfgmod.remember_cloud_endpoint(llm, base)
+    except ValueError:
+        return {"ok": False, "field": "base",
+                "error": "Сохранено слишком много адресов. Удалите ненужные и повторите."}
+    if key:
+        try:
+            _cloud.store_api_key(entry["key_env"], key)
+        except Exception as e:
+            llm.cloud_endpoints = listed
+            return {"ok": False, "error": f"Не удалось сохранить ключ: {type(e).__name__}"}
+    prev = (llm.cloud_base, llm.cloud_model, llm.cloud_family, llm.cloud_vision)
+    llm.cloud_base, llm.cloud_model = base, model
+    llm.cloud_family, llm.cloud_vision = family, vision
+    choice = _cfgmod.resolve_cloud_choice(cfg)
+    res = await _switch_to_cloud(choice)
+    if res.get("error"):
+        (llm.cloud_base, llm.cloud_model, llm.cloud_family, llm.cloud_vision) = prev
+        _cfgmod.resolve_cloud_choice(cfg)
+        remember_state(cfg, {"llm.cloud_endpoints": llm.cloud_endpoints}, PROJECT_ROOT)
+        return {"ok": False, "error": res["error"]}
+    _cfgmod.remember_cloud_endpoint(llm, base, {"model": model, "family": family,
+                                                "vision": vision})
+    remember_state(cfg, {"llm.cloud_base": base, "llm.cloud_model": model,
+                         "llm.cloud_family": family, "llm.cloud_vision": vision,
+                         "llm.cloud_endpoints": llm.cloud_endpoints}, PROJECT_ROOT)
+    print(f"[cloud] подключение: {name} · {model} → {choice} "
+          f"(ключ проверен у провайдера: {'да' if verdict else 'не удалось'})")
+    try:
+        get_lifecycle().preload()
+    except Exception:
+        pass
+    out = {"ok": True, "choice": choice, "label": _cfgmod.model_label(choice),
+           "verified": bool(verdict)}
+    if ids and model.lower() not in {i.lower() for i in ids}:
+        out["warning"] = ("В списке моделей провайдера такого названия нет. "
+                          "Если ответы не придут — проверьте название.")
+    return out
+
+
+@app.post("/api/cloud/forget")
+async def cloud_forget(payload: dict | None = None):
+    import config as _cfgmod
+    from llm import cloud as _cloud
+    cfg = _app_config
+    if cfg is None:
+        return JSONResponse({"error": "приложение ещё запускается"}, status_code=503)
+    base = _cfgmod.normalize_cloud_base(str((payload or {}).get("base") or ""))
+    llm = cfg.llm
+    listed = _cloud_endpoints()
+    if _cfgmod.find_cloud_endpoint(listed, base) is None:
+        return {"ok": False, "error": "Такого адреса среди сохранённых нет."}
+    if (_cloud.is_remote(llm)
+            and _cfgmod.normalize_cloud_base(llm.remote_base).lower() == base.lower()):
+        return {"ok": False, "error": "На этом адресе сейчас работает модель. Сначала "
+                                      "выберите другую, потом удалите адрес."}
+    entry, free = _cfgmod.forget_cloud_endpoint(llm, base)
+    if free:
+        try:
+            _cloud.store_api_key(entry["key_env"], "")
+        except Exception as e:
+            llm.cloud_endpoints = listed
+            return {"ok": False, "error": f"Не удалось стереть ключ: {type(e).__name__}"}
+    patch = {"llm.cloud_endpoints": llm.cloud_endpoints}
+    if _cfgmod.normalize_cloud_base(llm.cloud_base).lower() == base.lower():
+        llm.cloud_base = llm.cloud_model = llm.cloud_family = llm.cloud_vision = ""
+        _cfgmod.resolve_cloud_choice(cfg)
+        patch.update({"llm.cloud_base": "", "llm.cloud_model": "",
+                      "llm.cloud_family": "", "llm.cloud_vision": ""})
+        if (llm.cloud_choice or "") not in ("", "off"):
+            patch["llm.cloud_choice"] = "off"
+    remember_state(cfg, patch, PROJECT_ROOT)
+    print(f"[cloud] адрес забыт: {_cloud.base_name(base)}")
+    return {"ok": True, "endpoints": _cloud_endpoint_rows(
+        _cfgmod.normalize_cloud_base(llm.remote_base) if _cloud.is_remote(llm) else "")}
 
 
 @app.post("/api/setup/start")
 async def setup_start_endpoint(payload: dict | None = None):
     from config import LLM_MODELS, apply_model_choice
     from services import setup as _setup_mod
+    _remember_user_gender((payload or {}).get("user_gender"))
     preset = ((payload or {}).get("preset") or "").strip().lower()
     if preset:
         if preset not in _setup_mod.wizard_preset_keys() or preset not in LLM_MODELS:
             return {"error": f"неизвестный пресет: {preset!r}"}
         if _app_config is not None and preset != _app_config.llm.model_choice:
             apply_model_choice(_app_config, preset)
+            from config import remember_model_choice
+            remember_model_choice(_app_config, preset)
             apply_and_save(_app_config, {"llm.model_choice": preset}, PROJECT_ROOT)
             try:
                 if _state and _state.get("client") is not None:
@@ -4271,13 +5279,55 @@ async def addons_list_endpoint():
     return {"addons": _addons.list_for_api(PROJECT_ROOT)}
 
 
+async def _apply_addon_content(reason: str) -> None:
+    try:
+        s = _get_state()
+    except Exception as e:
+        print(f"[addons] {reason}: состояние недоступно, каталог не перечитан: {e}")
+        return
+    s.pop("scenario_catalog", None)
+    catalog = s.get("drawing_catalog")
+    if catalog is None:
+        return
+    worn = s.get("runtime_portrait_outfit_id")
+    worn_outfit = catalog.outfits.get(worn) if worn else None
+    try:
+        from drawing.catalog import AssetCatalog
+        fresh = await asyncio.to_thread(
+            AssetCatalog.load, PROJECT_ROOT, assets_root=ASSETS_ROOT)
+        diff = catalog.adopt(fresh)
+    except Exception as e:
+        print(f"[addons] {reason}: каталог не перечитан: {type(e).__name__}: {e}")
+        return
+    if diff["added"] or diff["removed"]:
+        print(f"[addons] {reason}: костюмы +{diff['added']} −{diff['removed']}")
+    for err in catalog.errors[:10]:
+        print(f"[addons] каталог: {err}")
+    if worn and worn not in catalog.outfits:
+        s["runtime_portrait_outfit_id"] = None
+        s.pop("snapshot_state", None)
+        ws = s.get("active_ws")
+        await _send_portrait_updated(s, ws)
+        if ws is not None:
+            try:
+                name = getattr(worn_outfit, "name", "") or worn
+                await ws.send_json({"type": "system", "text": (
+                    f"👗 Наряд «{name}» больше недоступен (аддон выключен) — "
+                    f"наряд сброшен на обычный.")})
+            except Exception:
+                pass
+
+
 @app.post("/api/addons/install")
 async def addons_install_endpoint(payload: dict):
     from services import addons as _addons
     path = _typed_path((payload or {}).get("path"))
     if not path:
         return {"ok": False, "error": "не указан путь к пакету"}
-    return _addons.install_from_zip(PROJECT_ROOT, path)
+    res = _addons.install_from_zip(PROJECT_ROOT, path)
+    if res.get("ok"):
+        await _apply_addon_content(f"установлен {res['addon']['id']}")
+    return res
 
 
 @app.post("/api/addons/{addon_id}")
@@ -4289,6 +5339,7 @@ async def addons_toggle_endpoint(addon_id: str, payload: dict):
         _addons.apply_rating_ceiling(_get_state()["config"], PROJECT_ROOT)
     except Exception as e:
         print(f"[addons] apply_rating_ceiling: {e}")
+    await _apply_addon_content(f"{addon_id} {'включён' if enabled else 'выключен'}")
     return {"ok": True, "addon": addon_id, "enabled": state.get(addon_id, enabled)}
 
 
@@ -5239,6 +6290,11 @@ async def debug_drawing():
     return info
 
 
+def draw_guide_text(state: dict) -> str:
+    pipeline = _ensure_drawing_pipeline(state)
+    return pipeline.compose_guide(_build_drawing_request(state, ""))
+
+
 def _ensure_drawing_pipeline(state: dict):
     pipeline = state.get("drawing_pipeline")
     if pipeline is not None:
@@ -5265,6 +6321,7 @@ def _ensure_drawing_pipeline(state: dict):
         timeout_sec=config.image_gen.generation_timeout_sec,
         poll_interval_sec=config.image_gen.poll_interval_sec,
         hard_timeout_sec=getattr(config.image_gen, "generation_hard_timeout_sec", None),
+        recover_backend=_comfy_mgr.recover,
     )
 
     from drawing import VisionCritic
@@ -5459,7 +6516,9 @@ def _scenario_outfit_map(state: dict) -> dict:
 
 def _scenario_begin(state: dict, sc, *, turn: int, source: str) -> dict:
     import time as _t
-    rec = {"obj": sc, "id": sc.id, "title": sc.display_title, "level": sc.level,
+    rec = {"obj": sc, "id": sc.id,
+           "title": sc.title_for(gender_of(state.get("character"))),
+           "level": sc.level,
            "started_at": _t.time(), "turn": int(turn), "source": source,
            "end_requested": False}
     state["scenario"] = rec
@@ -5488,7 +6547,7 @@ def _scenario_history_marker(state: dict, sc, event: str, *,
         text = _scn.end_marker_text(sc, name=name, honorific=hon, gender=gen)
         body = _scn.fill(sc.memory_end, name=name, honorific=hon, gender=gen)
     hist.add("user", text, mood={"kind": "marker", "marker": _scn.MARKER,
-                                  "event": event, "title": sc.display_title,
+                                  "event": event, "title": sc.title_for(gen),
                                   "text": body})
     if before_last and len(hist.messages) >= 2:
         m = hist.messages.pop()
@@ -5567,6 +6626,29 @@ def _quirks_carried(state: dict) -> list:
         return []
 
 
+def _quirks_emerging(state: dict) -> list:
+    try:
+        if getattr(state["config"].drawing, "max_rating", "sfw") == "sfw":
+            return []
+        from services import nsfw_quirks as nq
+        return nq.emerging(PROJECT_ROOT, code_string=_quirk_code_string(state),
+                           identity=state["persona"].identity)
+    except Exception as e:
+        print(f"[quirks] метки пропущены: {type(e).__name__}: {e}")
+        return []
+
+
+def _quirks_life(state: dict) -> dict:
+    try:
+        if getattr(state["config"].drawing, "max_rating", "sfw") == "sfw":
+            return {}
+        from services import nsfw_quirks as nq
+        return nq.life_of(PROJECT_ROOT, identity=state["persona"].identity)
+    except Exception as e:
+        print(f"[quirks] запас пропущен: {type(e).__name__}: {e}")
+        return {}
+
+
 def _quirks_block(state: dict) -> "str | None":
     from persona.gender import gender_of
     from services import nsfw_quirks as nq
@@ -5583,12 +6665,32 @@ def _quirks_mood_cues(state: dict) -> dict:
 
 def _quirks_raise(state: dict, event: str) -> None:
     try:
+        from persona.gender import gender_of
         from services import nsfw_quirks as nq
-        ae = nq.aftereffect_for(_quirks_carried(state), event)
+        ae = nq.aftereffect_for(_quirks_carried(state), event,
+                                gender=gender_of(state.get("character")))
         if ae is not None:
             _aftereffect_begin(state, ae, source=f"причуда/{event}")
     except Exception as e:
         print(f"[quirks] raise {event}: {type(e).__name__}: {e}")
+
+
+def _scene_turn_events(state: dict, scene_open: bool, user_text: str) -> None:
+    if not scene_open:
+        state["scene_turns"] = 0
+        return
+    from services import nsfw_quirks as nq
+    _quirks_raise(state, "explicit_talk")
+    n = int(state.get("scene_turns") or 0) + 1
+    state["scene_turns"] = n
+    if n == nq.SCENE_DEEP_TURNS:
+        _quirks_raise(state, "scene_deep")
+    try:
+        from services import gestures as _gst
+        if _gst.find(user_text or ""):
+            _quirks_raise(state, "gesture_in_explicit")
+    except Exception as e:
+        print(f"[quirks] жест: {type(e).__name__}: {e}")
 
 
 
@@ -5627,7 +6729,9 @@ def _aftereffect_block(state: dict, *, advance: bool) -> "str | None":
             _aftereffect_close(state, reason="limit")
             return None
         rec["turn"] = nxt
-    return _ae.render(obj) or None
+    backend = getattr(state.get("client"), "backend", None)
+    return _ae.render(obj, outlasts=bool(
+        getattr(backend, "aftereffect_outlasts_note", False))) or None
 
 
 def _aftereffect_mood_floor(state: dict) -> str:
@@ -5660,7 +6764,8 @@ def _scenario_appraisal_note(state: dict) -> str:
     if not body:
         return ""
     if sc.level == "event":
-        return f"Сейчас происходит (сценарий «{sc.display_title}»): {body}"
+        return (f"Сейчас происходит (сценарий "
+                f"«{sc.title_for(gender_of(state.get('character')))}»): {body}")
     return f"Обстоятельства разговора (для понимания смысла): {body}"
 
 
@@ -5691,7 +6796,9 @@ async def _scenario_notify(state: dict, ws, sc, text: str | None = None) -> None
         return
     try:
         await ws.send_json({"type": "system",
-                            "text": text or f"🎬 Сценарий: «{sc.display_title}»"})
+                            "text": text or ("🎬 Сценарий: «"
+                                             + sc.title_for(gender_of(state.get("character")))
+                                             + "»")})
     except Exception:
         pass
 
@@ -5900,8 +7007,8 @@ async def _maybe_initiate(state: dict, ws: WebSocket) -> None:
                 gender=gender_of(state.get("character"))) or None,
             current_outfit_label=_get_current_outfit_label(state),
         )
-        trigger = ("(Собеседник только что открыл чат и впервые видит тебя. Начни "
-                   "разговор САМА — поздоровайся и представься первой, как описано "
+        trigger = ("(⟪Собеседник⟫ только что ⟪открыл⟫ чат и впервые видит тебя. Начни "
+                   "разговор ⟨САМА⟩ — поздоровайся и представься ⟨первой⟩, как описано "
                    "в блоке <сценарий>.)")
         resp = state["client"].chat(
             messages=[{"role": "user", "content": trigger}],
@@ -5979,20 +7086,27 @@ async def _dispatch_proactive_scenario(state: dict, ws, loop, ev, *,
     block = _scn.render_block(ev, 1, backend=_backend_name(state), honorific=honorific,
                               name=name, opening=True, gender=_cg)
 
+    _opening_header: dict = {"raw": None}
+
     def _gen() -> str:
+        trigger = (
+            f"(Сейчас ⟪его⟫ нет рядом, а ты по своей инициативе пишешь ⟪ему⟫ "
+            f"{gpick(_cg, 'первой', 'первым')} — без ⟪его⟫ сообщения. Обстоятельства — "
+            f"в блоке <сценарий>: начни разговор {gpick(_cg, 'сама', 'сам')}, как "
+            f"{gpick(_cg, 'начала', 'начал')} бы в этой ситуации. Если по твоему "
+            f"характеру и настроению сейчас писать не хочется — ответь ровно одним "
+            f"словом: SKIP (служебный маркер, {honorific} его не увидит).)")
+        res = _event_turn(state, trigger, scenario_note=block or "",
+                          outfit_id=target_oid, apply_mood=False)
+        if res is not None:
+            _opening_header["raw"] = res[1]
+            return res[0]
         sysp = build_system_prompt(
             state["persona"], memory=state["memory"],
             spec=ContextSpec.proactive(),
             scenario_note=block or None,
             current_outfit_label=_get_current_outfit_label(state, target_oid),
         )
-        trigger = (
-            f"(Сейчас его нет рядом, а ты по своей инициативе пишешь ему "
-            f"{gpick(_cg, 'первой', 'первым')} — без его сообщения. Обстоятельства — "
-            f"в блоке <сценарий>: начни разговор {gpick(_cg, 'сама', 'сам')}, как "
-            f"{gpick(_cg, 'начала', 'начал')} бы в этой ситуации. Если по твоему "
-            f"характеру и настроению сейчас писать не хочется — ответь ровно одним "
-            f"словом: SKIP (служебный маркер, {honorific} его не увидит).)")
         resp = state["client"].chat(
             messages=[{"role": "user", "content": trigger}],
             system=sysp, thinking=False, label=f"Proactive: {ev.id}")
@@ -6022,13 +7136,14 @@ async def _dispatch_proactive_scenario(state: dict, ws, loop, ev, *,
         return False
     if target_oid:
         await _scenario_apply_outfit(state, ws, loop, ev, reveal_now=True)
+    _event_turn_apply_mood(state, _opening_header["raw"], marker=False)
     try:
         await ws.send_json({"type": "response", "text": opening,
                             "id_mood": _reply_mood_id(state)})
     except Exception as e:
         print(f"[proactive] {ev.id!r}: ws send fail: {e} — отменяю")
         return False
-    _hist_add_assistant(state, opening)
+    _hist_add_assistant(state, opening, header=_opening_header["raw"])
     _scenario_history_marker(state, ev, "start", before_last=True)
     await _send_reply_stats(state, ws, state["client"].last_stats)
     await _notify_message(state, ws)
@@ -6117,13 +7232,13 @@ async def _timer_watcher() -> None:
                 if late:
                     trigger = (f"(Служебное: твой таймер «{label}»"
                                f"{f' на {dur_h}' if dur_h else ''} сработал ещё "
-                               f"{int((now - fire_at) // 60)} мин назад — тебя/его не "
+                               f"{int((now - fire_at) // 60)} мин назад — тебя/⟪его⟫ не "
                                f"было рядом. Скажи об этом коротко и по делу, в "
                                f"своём тоне, в контексте разговора, если он идёт.)")
                 else:
                     trigger = (f"(Служебное: только что сработал твой таймер "
                                f"«{label}»{f' на {dur_h}' if dur_h else ''}. "
-                               f"Панельку он уже видит. Прокомментируй коротко в "
+                               f"Панельку ⟪он⟫ уже видит. Прокомментируй коротко в "
                                f"контексте текущего разговора — одна-две фразы, "
                                f"по делу и в своём тоне.)")
                 card_title = f"Таймер: {label}" + (f" ({dur_h})" if dur_h else "")
@@ -6137,8 +7252,119 @@ async def _timer_watcher() -> None:
                              "kind": "one_shot", "title": card_title},
                 }
                 await _interject_event(s, s.get("active_ws"), ev)
+            await _self_wake_tick(s, now)
         except Exception as e:
             print(f"[timer] watcher tick error: {type(e).__name__}: {e}")
+
+
+def _hist_add_tool_trace(state: dict, trace: list, cap: int = 3) -> None:
+    import uuid as _uuid
+    for t in list(trace or [])[:cap]:
+        tid = f"tr-{_uuid.uuid4().hex[:8]}"
+        state["history"].add_message({
+            "role": "assistant", "content": None,
+            "tool_calls": [{"id": tid, "type": "function",
+                            "function": {"name": t["name"],
+                                         "arguments": _trace_arguments(
+                                             t["name"], t["arguments"])}}],
+        })
+        state["history"].add_message({
+            "role": "tool", "tool_call_id": tid,
+            "content": _trace_result_short(t["name"], t["result_short"]),
+        })
+
+
+def _self_wake_turn(state: dict, w: dict) -> dict | None:
+    chain_no = _wake.chain(state) + 1
+    state[_wake.CHAIN_KEY] = chain_no
+    note = _wake.wake_note(
+        w, gender=gender_of(state["character"]),
+        last_user_at=float(state.get("last_user_message_at") or 0.0),
+        chain_no=chain_no)
+    res = _event_turn(state, note, allow_actions=True, apply_mood=False)
+    if res is None:
+        res = (_event_turn_classic(state, note, allow_actions=True), None)
+    raw, header = res
+    reply = strip_tool_calls(raw or "").strip()
+    reply = mood_mod.strip_mood_tag(reply).strip()
+    skip = (not reply) or _is_skip_reply(reply)
+    trace = list(getattr(state["client"], "last_tool_trace", None) or [])
+    return {"reply": "" if skip else reply, "skip": skip, "header": header,
+            "trace": trace}
+
+
+async def _self_wake_tick(state: dict, now: float) -> None:
+    w = _wake.due(state, now)
+    if w is None:
+        return
+    backend = getattr(state.get("client"), "backend", None)
+    history = state.get("history")
+    if (not getattr(backend, "self_wake", False) or history is None
+            or not history.messages):
+        _wake.clear(state)
+        return
+    if now - float(w["at"]) > _wake.STALE_SEC:
+        _wake.clear(state)
+        print("[wake] будильник не удалось доставить вовремя — снят")
+        return
+    ws = state.get("active_ws")
+    if ws is None or state.get("turn_busy") or state.get("_interject_inflight"):
+        return
+    _wake.clear(state)
+    await _self_wake_fire(state, ws, w)
+
+
+async def _self_wake_fire(state: dict, ws, w: dict) -> None:
+    state["_interject_inflight"] = True
+    try:
+        loop = asyncio.get_event_loop()
+        _reply_cost(state, reset=True)
+        lifecycle = get_lifecycle()
+        try:
+            async with lifecycle.using():
+                out = await loop.run_in_executor(None, _self_wake_turn, state, w)
+        except Exception as e:
+            print(f"[wake] gen fail: {type(e).__name__}: {e}")
+            return
+        if out is None:
+            return
+        mem = state["memory"]
+        history = state["history"]
+        marker = _wake.history_marker(w)
+        if out["skip"]:
+            mem.pending_actions[:] = [a for a in mem.pending_actions
+                                      if a.get("kind") not in _wake.DEFERRED_KINDS]
+            if out["trace"]:
+                history.add("user", marker, mood={"kind": "marker", "marker": "wake"})
+                _hist_add_tool_trace(state, out["trace"])
+        else:
+            history.add("user", marker, mood={"kind": "marker", "marker": "wake"})
+            _event_turn_apply_mood(state, out["header"])
+            _hist_add_tool_trace(state, out["trace"])
+            try:
+                await ws.send_json({"type": "response", "text": out["reply"],
+                                    "id_mood": _reply_mood_id(state)})
+            except Exception as e:
+                print(f"[wake] ws send fail: {e}")
+                return
+            _hist_add_assistant(state, out["reply"], header=out["header"])
+            await _send_reply_stats(state, ws, state["client"].last_stats)
+            await _notify_message(state, ws)
+        try:
+            await _process_pending_actions(state, ws, loop)
+        except Exception as e:
+            print(f"[wake] pending fail: {type(e).__name__}: {e}")
+        try:
+            await ws.send_json({"type": "done"})
+        except Exception:
+            pass
+        print(f"[wake] {state.get('character_id', '?')}: "
+              f"{'промолчала' if out['skip'] else 'реплика доставлена'}"
+              f", вызовов {len(out['trace'])}, подряд {_wake.chain(state)}"
+              f"{', заведён снова' if _wake.pending(state) else ''}")
+    finally:
+        state["_interject_inflight"] = False
+    await _drain_interjections(state, ws)
 
 
 async def _interject_event(state: dict, ws, ev: dict) -> None:
@@ -6171,7 +7397,12 @@ async def _interject_once(state: dict, ws, ev: dict) -> None:
         msgs = (history.get_messages() if history is not None else []) + [
             {"role": "user", "content": trigger}]
 
-        def _gen() -> str:
+        def _gen() -> tuple[str, str | None]:
+            _marker = ev.get("history_marker")
+            res = _event_turn(state, ev.get("event_note") or (
+                f"{_marker}\n{trigger}" if _marker else trigger))
+            if res is not None:
+                return res
             sysp = build_system_prompt(
                 state["persona"], memory=state["memory"],
                 spec=ContextSpec.interjection(),
@@ -6179,12 +7410,12 @@ async def _interject_once(state: dict, ws, ev: dict) -> None:
             )
             return state["client"].chat(
                 messages=msgs, system=sysp, thinking=False,
-                label=f"Interjection [{ev.get('kind')}]")
+                label=f"Interjection [{ev.get('kind')}]"), None
 
         lifecycle = get_lifecycle()
         try:
             async with lifecycle.using():
-                raw = await loop.run_in_executor(None, _gen)
+                raw, _ev_header = await loop.run_in_executor(None, _gen)
         except Exception as e:
             print(f"[interject] gen fail: {type(e).__name__}: {e}")
             return
@@ -6202,7 +7433,10 @@ async def _interject_once(state: dict, ws, ev: dict) -> None:
             marker = ev.get("history_marker")
             if marker:
                 history.add("user", marker, mood={"kind": "marker"})
-            history.add("assistant", reply, mood=_mood_meta(state))
+            _meta = _mood_meta(state)
+            if _meta is not None and _ev_header and _ev_header.strip().lower() != "нет":
+                _meta = dict(_meta, header=_ev_header.strip())
+            history.add("assistant", reply, mood=_meta)
         await _send_reply_stats(state, ws, state["client"].last_stats)
         try:
             await ws.send_json({"type": "done"})
@@ -6264,19 +7498,25 @@ async def _maybe_morning_brief(state: dict, ws) -> None:
         else:
             data_block = ("В твоих записях на сегодня ПУСТО — ни планов, ни "
                           "напоминаний. Тогда сводка не нужна: просто коротко "
-                          "и тепло пожелай ему хорошего дня, в своём характере.")
+                          "и тепло пожелай ⟪ему⟫ хорошего дня, в своём характере.")
         trigger = (
             f"(Служебная ситуация — {honorific} этого текста не видит. Сейчас "
-            f"{tod}; он только что появился после долгого перерыва, а ты "
-            f"подписана встречать его короткой сводкой дня.\n{data_block}\n"
-            f"Поздоровайся по фактическому времени суток. НЕ утверждай, что он "
-            f"«только проснулся» — ты не знаешь, когда он встал. Подай всё "
+            f"{tod}; ⟪он⟫ только что ⟪появился⟫ после долгого перерыва, а ты "
+            f"⟨подписана⟩ встречать ⟪его⟫ короткой сводкой дня.\n{data_block}\n"
+            f"Поздоровайся по фактическому времени суток. НЕ утверждай, что ⟪он⟫ "
+            f"«только ⟪проснулся⟫» — ты не знаешь, когда ⟪он⟫ ⟪встал⟫. Подай всё "
             f"СВОИМИ словами, коротко и в своём тоне, не списком-докладом. "
             f"ВАЖНО: реплика НЕ требует ответа — закончи пожеланием или точкой, "
             f"БЕЗ вопроса и без «расскажи/напиши мне». Не начинай со своего имени.)"
         )
 
+        _brief_header: dict = {"raw": None}
+
         def _gen() -> str:
+            res = _event_turn(state, trigger, apply_mood=False)
+            if res is not None:
+                _brief_header["raw"] = res[1]
+                return res[0]
             sysp = build_system_prompt(
                 state["persona"], memory=state["memory"],
                 spec=ContextSpec.morning_brief(),
@@ -6299,13 +7539,14 @@ async def _maybe_morning_brief(state: dict, ws) -> None:
             return
         if state["history"].messages or state.get("character_id") != cid:
             return
+        _event_turn_apply_mood(state, _brief_header["raw"], marker=False)
         try:
             await ws.send_json({"type": "response", "text": reply,
                                 "id_mood": _reply_mood_id(state)})
         except Exception as e:
             print(f"[brief] ws send fail: {e}")
             return
-        _hist_add_assistant(state, reply)
+        _hist_add_assistant(state, reply, header=_brief_header["raw"])
         await _send_reply_stats(state, ws, state["client"].last_stats)
         await _notify_message(state, ws)
         if state.get("session_initiated_by") is None:
@@ -6410,9 +7651,15 @@ async def _dispatch_proactive_decision(state: dict, ws, loop,
     tools = mem.get_tools(query="")
     if not drawing_available(state):
         tools = [t for t in tools if t.get("function", {}).get("name")
-                 not in ("draw", "change_outfit")]
+                 not in ("draw", "draw_guide", "change_outfit")]
+
+    _decision_header: dict = {"raw": None}
 
     def _gen() -> str:
+        res = _event_turn(state, trigger, allow_actions=True, apply_mood=False)
+        if res is not None:
+            _decision_header["raw"] = res[1]
+            return res[0]
         sysp = build_system_prompt(
             state["persona"], memory=mem,
             spec=ContextSpec.proactive_decision(),
@@ -6463,13 +7710,14 @@ async def _dispatch_proactive_decision(state: dict, ws, loop,
 
     if state["history"].messages:
         return False
+    _event_turn_apply_mood(state, _decision_header["raw"], marker=False)
     try:
         await ws.send_json({"type": "response", "text": reply,
                                 "id_mood": _reply_mood_id(state)})
     except Exception as e:
         print(f"[proactive-decision] ws send fail: {e}")
         return False
-    _hist_add_assistant(state, reply)
+    _hist_add_assistant(state, reply, header=_decision_header["raw"])
     await _send_reply_stats(state, ws, state["client"].last_stats)
     await _notify_message(state, ws)
 
@@ -6516,6 +7764,57 @@ _BODY_WINDOW_FALLBACK = 4
 def mark_body_context(state: dict, *, turns: int | None = None) -> None:
     state["body_ctx_left"] = max(int(state.get("body_ctx_left") or 0),
                                  int(turns or _BODY_WINDOW_FALLBACK))
+
+
+def mark_scene_context(state: dict, *, turns: int | None = None) -> None:
+    state["scene_ctx_left"] = max(int(state.get("scene_ctx_left") or 0),
+                                  int(turns or _BODY_WINDOW_FALLBACK))
+
+
+_SCENE_TIERS = ("close", "intimate")
+
+
+def _last_own_text(state: dict) -> str:
+    try:
+        for m in reversed(getattr(state.get("history"), "messages", None) or []):
+            if isinstance(m, dict) and m.get("role") == "assistant":
+                return str(m.get("content") or "")
+    except Exception:
+        pass
+    return ""
+
+
+def _scene_block_for_turn(state: dict, user_text: str, *,
+                          advance: bool = True) -> str | None:
+    try:
+        drawing = state["config"].drawing
+        if getattr(drawing, "max_rating", "sfw") == "sfw":
+            state["scene_ctx_left"] = 0
+            return None
+        from services import nsfw_anatomy as na
+        book = na.codebook(PROJECT_ROOT)
+        if book is None:
+            state["scene_ctx_left"] = 0
+            return None
+        if getattr(state.get("persona"), "tier", "") not in _SCENE_TIERS:
+            state["scene_ctx_left"] = 0
+            return None
+        left = int(state.get("scene_ctx_left") or 0)
+        if book.opens_scene(user_text):
+            left = max(left, book.scene_window)
+        elif left > 0 and book.mentions_body(user_text, _last_own_text(state)):
+            left = max(left, book.scene_window)
+        if left <= 0:
+            state["scene_ctx_left"] = 0
+            return None
+        state["scene_ctx_left"] = left - 1 if advance else left
+        from persona.gender import gender_of
+        from services import nsfw_quirks as nq
+        return nq.render_scene(_quirks_carried(state),
+                               gender=gender_of(state.get("character"))) or None
+    except Exception as e:
+        print(f"[scene] блок пропущен: {type(e).__name__}: {e}")
+        return None
 
 
 def _body_block_for_turn(state: dict, user_text: str) -> str | None:
@@ -6658,7 +7957,61 @@ def _snapshot_hint(state: dict) -> str:
     return _ex.describe_snapshot(st, gender_of(state["character"]))
 
 
-def _build_drawing_request(state: dict, intent: str):
+DRAW_ROUND_REPLIES = 10
+DRAW_ROUND_REPLY_CAP = 1500
+
+
+def _draw_round_context(state: dict, ack: str = "") -> tuple[str, str]:
+    backend = getattr(state.get("client"), "backend", None)
+    if not getattr(backend, "draw_round_context", False):
+        return "", ""
+    brief = dialogue = ""
+    try:
+        from persona.prompt_builder import character_brief
+        persona = state["persona"]
+        brief = character_brief(
+            persona.character,
+            state.get("identity") or getattr(persona, "identity", None))
+    except Exception as e:
+        print(f"[drawing] round context: характер не собран: {type(e).__name__}: {e}")
+    try:
+        from memory.unified import (_flatten_dialogue_content, format_dialogue,
+                                    is_service_note)
+        msgs = list(getattr(state.get("history"), "messages", None) or [])
+        if (ack or "").strip():
+            msgs.append({"role": "assistant", "content": ack.strip()})
+        picked: list[dict] = []
+        replies = 0
+        for m in reversed(msgs):
+            if not isinstance(m, dict) or is_service_note(m):
+                continue
+            role = m.get("role")
+            if role not in ("user", "assistant"):
+                continue
+            text = _flatten_dialogue_content(m.get("content", "")).strip()
+            if not text:
+                continue
+            marker = (m.get("mood") or {}).get("kind") == "marker"
+            if not marker:
+                if replies >= DRAW_ROUND_REPLIES:
+                    break
+                replies += 1
+            if len(text) > DRAW_ROUND_REPLY_CAP:
+                text = text[:DRAW_ROUND_REPLY_CAP].rstrip() + "…"
+            picked.append({**m, "content": text})
+        picked.reverse()
+        while picked and (picked[0].get("mood") or {}).get("kind") == "marker":
+            picked.pop(0)
+        if picked:
+            dialogue = format_dialogue(
+                picked, _effective_honorific(state),
+                getattr(state["persona"].character, "name", "") or "")
+    except Exception as e:
+        print(f"[drawing] round context: разговор не собран: {type(e).__name__}: {e}")
+    return brief, dialogue
+
+
+def _build_drawing_request(state: dict, intent: str, ack: str = ""):
     from drawing import BaseAppearance, PipelineRequest
 
     persona = state["persona"]
@@ -6726,6 +8079,7 @@ def _build_drawing_request(state: dict, intent: str):
                 current_tier=persona.tier,
                 character_tag_gates=(_pol.tag_tier_gates if _pol else None),
                 character_blocked_tags=(list(_pol.blocked_tags) if _pol else None),
+                character_pair=pair_of(state.get("character")),
             )
         except Exception as e:
             print(f"[drawing] cannot resolve default portrait outfit: {e}")
@@ -6778,7 +8132,7 @@ def _build_drawing_request(state: dict, intent: str):
     styling_extra: tuple = ()
     styling_underwear: tuple = ()
     styling_intimate: tuple = ()
-    underwear_layer = (getattr(character, "gender", "") or "female") != "male"
+    underwear_layer = True
     try:
         from services.self_styling import render_parts, styling_state
         _hs, _extra, _under, _intim = render_parts(
@@ -6810,11 +8164,15 @@ def _build_drawing_request(state: dict, intent: str):
             print(f"[drawing] anatomy skip: {type(e).__name__}: {e}")
             anatomy = None
 
+    round_brief, round_dialogue = _draw_round_context(state, ack)
+
     return PipelineRequest.from_persona(
         persona,
         base_appearance=base_appearance,
         user_intent=intent,
         max_rating=eff_rating,
+        character_brief=round_brief,
+        dialogue=round_dialogue,
         styling_hairstyle=styling_hairstyle,
         styling_extra=styling_extra,
         styling_underwear=styling_underwear,
@@ -6910,6 +8268,7 @@ async def list_characters():
             "id": char_id,
             "baseline_id": info.get("baseline_id", char_id),
             "instance_id": info.get("instance_id"),
+            "note": info.get("note") or "",
             "name": info["name"],
             "subtitle": info["subtitle"],
             "short_description": info["short_description"],
@@ -6971,7 +8330,7 @@ async def attach_document_endpoint(payload: dict):
             pass
         if not quiet:
             trigger = (
-                f"(Служебное событие: {_effective_honorific(s)} только что приложил "
+                f"(Служебное событие: {_effective_honorific(s)} только что ⟪приложил⟫ "
                 f"к разговору документ «{att.name}»{pages}. "
                 + ("Его полный текст теперь в блоке <документ>. "
                    if att.mode == "full" else
@@ -7191,6 +8550,20 @@ async def select_character(char_id: str, payload: dict | None = None):
     return {"status": "ok", "name": character.name}
 
 
+@app.post("/api/characters/{char_id}/note")
+async def set_character_note(char_id: str, payload: dict | None = None):
+    s = _get_state()
+    store = s["store"]
+    note = (payload or {}).get("note")
+    try:
+        text = await asyncio.get_event_loop().run_in_executor(
+            None, lambda: store.set_note(char_id, note))
+    except Exception as e:
+        print(f"[note] {char_id}: {type(e).__name__}: {e}")
+        return {"ok": False, "error": "не удалось сохранить заметку"}
+    return {"ok": True, "note": text, "max_length": store.NOTE_MAX_LEN}
+
+
 @app.post("/api/characters/{char_id}/reset")
 async def reset_character(char_id: str, payload: dict | None = None):
     s = _get_state()
@@ -7229,6 +8602,96 @@ async def reset_character(char_id: str, payload: dict | None = None):
     except Exception as e:
         print(f"[reset] queue cleanup failed: {e}")
     return {"status": "ok", "character_id": char_id, "was_active": is_active}
+
+
+@app.get("/api/characters/{char_id}/room")
+async def character_room(char_id: str):
+    s = _get_state()
+    if (bad := _protection_guard(char_id, s)) is not None:
+        return bad
+    from services import rooms as _rooms
+    available = bool(getattr(s["client"].backend, "has_room", False))
+    room = _rooms.ensure_room(char_id) if available else _rooms.room_dir(char_id)
+    return {"ok": True, "path": str(room), "files": len(_rooms.all_files(room)),
+            "available": available,
+            "trash": _rooms.trash_info(room),
+            "levels": _room_permissions.get_levels(char_id),
+            "session": sorted(s.get("room_grants") or ())}
+
+
+@app.post("/api/characters/{char_id}/room/open")
+async def open_character_room(char_id: str):
+    s = _get_state()
+    if (bad := _protection_guard(char_id, s)) is not None:
+        return bad
+    from services import rooms as _rooms
+    room = _rooms.ensure_room(char_id)
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(room))
+        else:
+            import subprocess
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(room)])
+    except Exception as e:
+        return {"ok": False, "error": f"не удалось открыть папку: {e}", "path": str(room)}
+    return {"ok": True, "path": str(room)}
+
+
+@app.post("/api/characters/{char_id}/room/trust")
+async def set_character_room_trust(char_id: str, payload: dict | None = None):
+    s = _get_state()
+    if (bad := _protection_guard(char_id, s)) is not None:
+        return bad
+    kind = str((payload or {}).get("kind") or "")
+    level = str((payload or {}).get("level") or "")
+    if not _room_permissions.set_level(char_id, kind, level):
+        return JSONResponse({"error": "bad kind or level"}, status_code=400)
+    if level == "ask":
+        s["room_grants"] = set(s.get("room_grants") or ()) - {kind}
+    print(f"[room] {char_id}: {kind} → {level}")
+    return {"ok": True, "levels": _room_permissions.get_levels(char_id)}
+
+
+@app.post("/api/characters/{char_id}/room/trash/empty")
+async def empty_character_room_trash(char_id: str):
+    s = _get_state()
+    if (bad := _protection_guard(char_id, s)) is not None:
+        return bad
+    from services import rooms as _rooms
+    room = _rooms.room_dir(char_id)
+    res = await asyncio.get_event_loop().run_in_executor(
+        None, lambda: _rooms.empty_trash(room))
+    print(f"[room] {char_id}: корзина очищена — файлов {res['removed']}, "
+          f"не стёрто {res['left']}")
+    return {"ok": True, **res, "trash": _rooms.trash_info(room)}
+
+
+@app.post("/api/room/approval")
+async def room_approval(payload: dict | None = None):
+    rid = str((payload or {}).get("id") or "")
+    decision = str((payload or {}).get("decision") or "")
+    if not _room_permissions.resolve(rid, decision):
+        return JSONResponse({"error": "no such request"}, status_code=410)
+    return {"ok": True, "decision": decision}
+
+
+@app.post("/api/room/undo")
+async def room_undo(payload: dict | None = None):
+    s = _get_state()
+    if s.get("character") is None:
+        return JSONResponse({"error": "no character"}, status_code=400)
+    from services import rooms as _rooms
+    room = _rooms.ensure_room(str(s.get("character_id") or ""))
+    try:
+        done = await asyncio.get_event_loop().run_in_executor(
+            None, lambda: _rooms.undo(room, str((payload or {}).get("change_id") or "")))
+    except _rooms.RoomError as e:
+        return {"ok": False, "error": str(e)}
+    s.pop("room_reads", None)
+    s["history"].add("user", f"(Служебное, не слова ⟪собеседника|собеседницы⟫: {done} — "
+                             "⟪Господин⟫ ⟪вернул⟫ это изменение кнопкой.)",
+                     mood={"kind": "marker", "marker": "room_undo"})
+    return {"ok": True, "done": done}
 
 
 def _protection_guard(char_id: str, s: dict) -> dict | None:
@@ -7429,6 +8892,15 @@ async def get_settings():
 @app.post("/api/settings")
 async def update_settings(patch: dict):
     s = _get_state()
+    if "user.gender" in (patch or {}):
+        _ug = str(patch.get("user.gender") or "").strip().lower()
+        patch = {k: v for k, v in patch.items() if k != "user.gender"}
+        if _ug in ("male", "female"):
+            patch["user.gender"] = _ug
+            try:
+                s["store"]._showcase.clear()
+            except Exception:
+                pass
     result = apply_and_save(s["config"], patch, PROJECT_ROOT)
     if "llm.reasoning_mode" in (patch or {}):
         s["client"].reasoning_mode = s["config"].llm.reasoning_mode
@@ -7439,6 +8911,14 @@ async def update_settings(patch: dict):
         if _lc is not None and _lc.state.name == "LOADED":
             asyncio.create_task(_lc.request_unload("vram reserve change"))
     return result
+
+
+def _sync_history_window(s: dict) -> None:
+    history = s.get("history")
+    if history is None:
+        return
+    history.max_tokens = s["config"].llm.max_history_tokens
+    history.max_messages = s["config"].llm.max_history_messages
 
 
 @app.get("/api/models")
@@ -7530,7 +9010,7 @@ async def set_model_ctx(payload: dict):
             s["config"].llm.model = _setup_mod.resolve_llm_model(
                 PROJECT_ROOT, s["config"].llm.model)
             if s.get("history") is not None:
-                s["history"].max_tokens = s["config"].llm.max_history_tokens
+                _sync_history_window(s)
 
     _apply(new_over)
     if choice == s["config"].llm.model_choice:
@@ -7569,9 +9049,12 @@ async def _apply_model_switch(s: dict, choice: str) -> dict:
     if choice == s["config"].llm.model_choice:
         return {"ok": True, "current": choice, "note": "уже выбрана"}
     prev_choice = s["config"].llm.model_choice
+    prev_cloud = getattr(s["config"].llm, "cloud_choice", "")
     apply_model_choice(s["config"], choice)
+    from config import remember_model_choice
+    remember_model_choice(s["config"], choice)
     if s.get("history") is not None:
-        s["history"].max_tokens = s["config"].llm.max_history_tokens
+        _sync_history_window(s)
     from services import setup as _setup_mod
     s["config"].llm.model = _setup_mod.resolve_llm_model(PROJECT_ROOT, s["config"].llm.model)
     apply_and_save(s["config"], {"llm.model_choice": choice}, PROJECT_ROOT)
@@ -7580,8 +9063,9 @@ async def _apply_model_switch(s: dict, choice: str) -> dict:
         ok = await lifecycle.request_unload("model swap")
         if not ok:
             apply_model_choice(s["config"], prev_choice)
+            s["config"].llm.cloud_choice = prev_cloud
             if s.get("history") is not None:
-                s["history"].max_tokens = s["config"].llm.max_history_tokens
+                _sync_history_window(s)
             apply_and_save(s["config"], {"llm.model_choice": prev_choice}, PROJECT_ROOT)
             return {"error": "модель сейчас занята фоновой задачей — "
                              "попробуй переключить чуть позже"}
@@ -7620,8 +9104,10 @@ async def list_model_presets():
         est = _mf.estimate_need_mib(spec, ctx, PROJECT_ROOT)
         verdict = _mf.fit_verdict(est["need_mib"], gpu, machine["ram_mib"], free_after)
         avail = (not spec["model"]) or (PROJECT_ROOT / spec["model"]).exists()
+        remote = spec.get("remote") or {}
         out = {"model": mkey, "model_label": model_label(mkey), "available": avail,
-               "vision": bool(spec.get("mmproj")),
+               "cloud": bool(remote),
+               "vision": bool(spec.get("mmproj")) or bool(remote.get("vision")),
                "experimental": bool(spec.get("experimental")),
                "ctx": ctx, "hist": hist,
                "expected_tps": spec.get("expected_tps"),
@@ -7681,7 +9167,8 @@ async def apply_model_preset(payload: dict):
     prev = {"model_choice": cfg.llm.model_choice,
             "reasoning_mode": cfg.llm.reasoning_mode,
             "ctx_overrides": dict(getattr(cfg.llm, "ctx_overrides", None) or {}),
-            "preset": getattr(cfg.llm, "preset", "")}
+            "preset": getattr(cfg.llm, "preset", ""),
+            "cloud_choice": getattr(cfg.llm, "cloud_choice", "")}
     switch_needed = cfg.llm.model_choice != mkey
     ctx_changed = bool(prev["ctx_overrides"].get(mkey))
 
@@ -7690,9 +9177,10 @@ async def apply_model_preset(payload: dict):
         cfg.llm.reasoning_mode = prev["reasoning_mode"]
         cfg.llm.preset = prev["preset"]
         apply_model_choice(cfg, prev["model_choice"])
+        cfg.llm.cloud_choice = prev["cloud_choice"]
         cfg.llm.model = _setup_mod.resolve_llm_model(PROJECT_ROOT, cfg.llm.model)
         if s.get("history") is not None:
-            s["history"].max_tokens = cfg.llm.max_history_tokens
+            _sync_history_window(s)
         s["client"].reasoning_mode = cfg.llm.reasoning_mode
         apply_and_save(cfg, {}, PROJECT_ROOT)
 
@@ -7710,7 +9198,7 @@ async def apply_model_preset(payload: dict):
         apply_model_choice(cfg, mkey)
         cfg.llm.model = _setup_mod.resolve_llm_model(PROJECT_ROOT, cfg.llm.model)
         if s.get("history") is not None:
-            s["history"].max_tokens = cfg.llm.max_history_tokens
+            _sync_history_window(s)
         if ctx_changed:
             lifecycle = get_lifecycle()
             if lifecycle is not None and lifecycle.state.name == "LOADED":
@@ -8029,6 +9517,7 @@ def _card_character(idy, character, state: dict | None = None) -> dict:
             "text": fill_forms(str(getattr(trait, "text", "") or ""), gender),
             "description": fill_description(
                 str(getattr(trait, "description", "") or ""), gender),
+            "hook": fill_forms(str(getattr(trait, "hook", "") or ""), gender),
             "kind": kind,
             "innate": bool(innate),
             "special": bool(getattr(trait, "special", False)),
@@ -8041,28 +9530,73 @@ def _card_character(idy, character, state: dict | None = None) -> dict:
     quirks = []
     if state is not None:
         try:
+            from services import nsfw_quirks as _nq
+            life = _quirks_life(state)
+            lib = _nq.library(PROJECT_ROOT)
             for q in _quirks_carried(state):
                 at = by_id.get(q.id)
-                quirks.append(_row(q.id, q, "quirk", at=at, innate=at is None))
+                row = _row(q.id, q, "quirk", at=at, innate=at is None)
+                rec = life.get(q.code)
+                if at is not None and rec:
+                    row["charge"], row["charge_max"] = rec["charge"], rec["max"]
+                    row["weak"] = bool(rec["weak"])
+                    base = lib.get(rec["from"]) if rec.get("from") else None
+                    if base is not None:
+                        row["grew_from"] = fill_forms(str(base.text or ""), gender)
+                quirks.append(row)
         except Exception as e:
             print(f"[card] причуды пропущены: {type(e).__name__}: {e}")
-    for at in getattr(idy, "active_traits", []) or []:
-        aid = str(at.trait_id)
-        if aid.startswith("quirk_"):
-            continue
-        try:
-            trait = resolve_trait(aid, character)
-        except Exception:
-            trait = None
-        kind = ("strength" if str(getattr(trait, "id", "") or "").startswith("strength_")
-                else "vulnerability")
-        traits.append(_row(aid, trait, kind, at=at))
+    from persona import trait_life as _tl
+    try:
+        for r in _tl.card_rows(character, idy):
+            t = r["trait"]
+            row = _row(t.id, t, r["kind"], innate=r["innate"])
+            row["activated_at"] = float(r.get("at") or 0.0)
+            row["source_event"] = str(r.get("source") or "")
+            row["excess"] = bool(r.get("excess"))
+            hit = r.get("struck")
+            if hit:
+                row["struck"] = {"left": int(hit.get("left") or 0),
+                                 "source": str(hit.get("source") or "")}
+            if "charge" in r:
+                row["charge"], row["charge_max"] = r["charge"], r["charge_max"]
+                row["weak"] = bool(r["weak"])
+            if r.get("grew_from") is not None:
+                row["grew_from"] = fill_forms(str(r["grew_from"].text or ""), gender)
+            traits.append(row)
+    except Exception as e:
+        print(f"[card] свойства пропущены: {type(e).__name__}: {e}")
     traits.extend(quirks)
+    emerging = []
+    try:
+        for t, kind, marks, ready in _tl.emerging(character, idy):
+            emerging.append({
+                "id": t.id, "kind": kind,
+                "text": fill_forms(str(t.text or ""), gender),
+                "hook": fill_forms(str(t.hook or ""), gender),
+                "special": bool(t.special),
+                "marks": int(marks), "need": int(t.need),
+                "ready": bool(ready),
+            })
+    except Exception as e:
+        print(f"[card] отметки свойств пропущены: {type(e).__name__}: {e}")
+    if state is not None:
+        for q, marks, ready in _quirks_emerging(state):
+            emerging.append({
+                "id": q.id,
+                "kind": "quirk",
+                "text": fill_forms(str(q.text or ""), gender),
+                "hook": fill_forms(str(q.hook or ""), gender),
+                "special": bool(q.special),
+                "marks": int(marks),
+                "need": int(q.need),
+                "ready": bool(ready),
+            })
     from persona.axis_dynamics import goal_drip_rate, goal_overrides_natural, goal_respect_stage
     from persona.relationship_axes import current_axis_values as _rel_values
     _rv = _rel_values(idy).get("respect")
     _roman, _stage_label = _info_tier("respect", float(_rv)) if _rv is not None else ("", "")
-    return {"axes": axes, "traits": traits,
+    return {"axes": axes, "traits": traits, "emerging": emerging,
             "goal_rate": round(goal_drip_rate(character, idy), 4),
             "goal_stage": goal_respect_stage(character, idy),
             "goal_stage_label": f"{_roman} {_stage_label}".strip(),
@@ -8319,13 +9853,15 @@ async def gacha_pull_batch(payload: dict | None = None):
     achs = _achievements_check(s, notify=False)
     if achs:
         summ = gacha.summary(idy, allow_nsfw=allow_nsfw, cur_len=cur_len)
+    trigger = gacha.batch_reaction_trigger(
+        outs, honorific=_effective_honorific(s),
+        female=(gender_of(character) != "male"))
     ev = {
         "kind": "gacha",
-        "trigger": gacha.batch_reaction_trigger(
-            outs, honorific=_effective_honorific(s),
-            female=(gender_of(character) != "male")),
+        "trigger": trigger,
         "card": _achievement_cards(achs) or None, "late": False,
         "history_marker": gacha.batch_history_marker(outs),
+        "event_note": trigger,
     }
     asyncio.create_task(_interject_event(s, s.get("active_ws"), ev))
     return {"ok": True, "items": outs,
@@ -8538,11 +10074,8 @@ async def get_identity():
     if identity is None or character is None:
         return {"active": False}
     from persona.evolution import compute_relationship_tier
-    from persona.vulnerability_catalog import (
-        _eligible_for_check,
-        _eligible_strengths_for_check,
-        resolve_trait,
-    )
+    from persona import trait_life as _tl
+    from persona.vulnerability_catalog import resolve_trait
 
     axes = {
         st.id[len("axis_"):]: st.axis_value
@@ -8571,13 +10104,21 @@ async def get_identity():
             "source_event": at.source_event,
         })
 
+    _struck = _tl.struck_of(character, identity)
+    for kind in _tl.KINDS:
+        for t in _tl.carried(character, identity, kind):
+            active_traits.append({
+                "trait_id": t.id, "text": t.text, "kind": kind,
+                "activated_at": 0.0,
+                "source_event": str((_struck.get(t.id) or {}).get("source") or ""),
+            })
     eligible_vulns_not_active = [
         {"id": v.id, "text": v.text}
-        for v in _eligible_for_check(character, identity)
+        for v in _tl.candidates(character, identity, "vulnerability")
     ]
     eligible_strengths_not_active = [
         {"id": s.id, "text": s.text}
-        for s in _eligible_strengths_for_check(character, identity)
+        for s in _tl.candidates(character, identity, "strength")
     ]
 
     _mem = s.get("memory")
@@ -8710,12 +10251,9 @@ async def debug_regenerate_portraits(payload: dict | None = None):
     import random as _r
     s = _get_state()
     try:
-        from drawing.catalog import AssetCatalog
-        fresh = AssetCatalog.load(PROJECT_ROOT, assets_root=ASSETS_ROOT)
-        s["drawing_catalog"] = fresh
-        pipe = s.get("drawing_pipeline")
-        if pipe is not None:
-            pipe.catalog = fresh
+        cat = s.get("drawing_catalog")
+        if cat is not None:
+            cat.refresh(PROJECT_ROOT, assets_root=ASSETS_ROOT)
     except Exception as _e:
         print(f"[regen] catalog reload failed: {_e}")
     loop = asyncio.get_event_loop()
@@ -9605,6 +11143,7 @@ async def websocket_chat(ws: WebSocket):
             s["client"].reasoning_mode = s["config"].llm.reasoning_mode
 
             s["turn_busy"] = True
+            _wake.note_user_message(s)
 
             if len(s["history"].messages) == 0 and s.get("character") is not None:
                 from services import assistant_brief as _ab_offer
@@ -9666,18 +11205,17 @@ async def websocket_chat(ws: WebSocket):
 
             import time as _tt_mod
             s["turn_timings"] = {"t0": _tt_mod.monotonic()}
+            _reply_cost(s, reset=True)
+            s.pop("draw_guide_given", None)
             s["chat_turn_active"] = True
             query_embedding = s["client"].embed(user_text or "изображение")
             is_new = len(s["history"].messages) == 0
             draw_requested = (drawing_available(s)
                               and _draw_recently_requested(s["history"], user_text))
-            tools = s["memory"].get_tools(
-                query=user_text or "",
-                query_embedding=query_embedding,
-            )
-            if not drawing_available(s):
-                tools = [t for t in tools if t.get("function", {}).get("name")
-                         not in ("draw", "change_outfit")]
+            tools = _turn_tools(s, user_text or "", query_embedding)
+            _single = bool(getattr(s["client"].backend, "single_request_turn", False))
+            _plan_round = bool(getattr(s["client"].backend, "retrieval_plan_round", True))
+            _passive = bool(getattr(s["client"].backend, "passive_recall", True))
 
             if is_new:
                 import time as _t
@@ -9702,50 +11240,23 @@ async def websocket_chat(ws: WebSocket):
             _idy.reaction_reason = ""
             _idy.mood_shift_from = ""
 
-            _mood_t0 = _tt_mod.monotonic()
-            _appraised = await asyncio.to_thread(
-                mood_appraisal.appraise,
-                s["client"], s["character"], s["identity"], user_text or "",
-                history=s["history"].get_messages(),
-                scenario_note="\n".join(
-                    x for x in (_scenario_appraisal_note(s),
-                                _aftereffect_appraisal_note(s)) if x),
-                extra_cues=_quirks_mood_cues(s),
-            )
-            _mood_el = _tt_mod.monotonic() - _mood_t0
-            if _mood_el >= 0.05 and "turn_timings" in s:
-                s["turn_timings"]["mood"] = _mood_el
-            if _appraised is not None:
-                _kind, _ms, _mi, _mt, _mr = _appraised
-                _floor = _aftereffect_mood_floor(s)
-                if not _aftereffects.allows_mood(_floor, _ms):
-                    print(f"[aftereffect] {s.get('character_id','?')}: вердикт "
-                          f"{_ms!r} отброшен полом {_floor!r}")
-                    _appraised = None
-            if _appraised is not None and _kind == "reaction":
-                _idy.reaction_state = _ms
-                _idy.reaction_intensity = _mi
-                _idy.reaction_reason = _mr or ""
-                print(f"[mood] {s.get('character_id','?')}: {_ms} ({_mi:.2f})"
-                      f"{f' — {_mr}' if _mr else ''} [реакция, 1 ход]")
-            else:
-                _verdict = (_ms, _mi, _mr) if _appraised is not None else None
-                _fading = bool(getattr(_idy, "mood_fading", False))
-                if _verdict is not None or _fading:
-                    _prev_bg = (_idy.mood_state or "").strip()
-                    _ms, _mi, _mr, _idy.mood_fading = mood_mod.settle(
-                        _idy.mood_state, _idy.mood_intensity, _idy.mood_reason,
-                        _verdict, _fading)
-                    _idy.mood_state = _ms
-                    _idy.mood_intensity = _mi
-                    _idy.mood_updated_at = _mt if _appraised is not None else time.time()
-                    _idy.mood_reason = _mr
-                    if _ms != _prev_bg:
-                        s["pending_mood_marker"] = (_prev_bg, _ms)
-                        _idy.mood_shift_from = _prev_bg or mood_mod.NEUTRAL
-                    print(f"[mood] {s.get('character_id','?')}: {_ms} ({_mi:.2f})"
-                          f"{f' — {_mr}' if _mr else ''}"
-                          f"{' [отходит]' if _idy.mood_fading else ''} [appraisal]")
+            _turn_mood = {"applied": False, "raw": None}
+            _mood_ctx = s["history"].get_messages() if _single else None
+            if not _single:
+                _mood_t0 = _tt_mod.monotonic()
+                _appraised = await asyncio.to_thread(
+                    mood_appraisal.appraise,
+                    s["client"], s["character"], s["identity"], user_text or "",
+                    history=s["history"].get_messages(),
+                    scenario_note="\n".join(
+                        x for x in (_scenario_appraisal_note(s),
+                                    _aftereffect_appraisal_note(s)) if x),
+                    extra_cues=_quirks_mood_cues(s),
+                )
+                _mood_el = _tt_mod.monotonic() - _mood_t0
+                if _mood_el >= 0.05 and "turn_timings" in s:
+                    s["turn_timings"]["mood"] = _mood_el
+                _apply_mood_verdict(s, _appraised)
 
             from drawing.assets import RATING_ORDER as _RO, tier_ge as _tier_ge
             from drawing import intent_router as _ir
@@ -9807,8 +11318,9 @@ async def websocket_chat(ws: WebSocket):
                 tools = [t for t in tools
                          if t.get("function", {}).get("name") != "scenario_end"]
 
-            _recalled, _absent = None, None
-            if user_text and s.get("memory") is not None and s["memory"].records:
+            _recalled, _absent = (None, None) if _passive else ([], [])
+            if (_passive and user_text and s.get("memory") is not None
+                    and s["memory"].records):
                 from memory import retrieval as _rt
                 _recall_t0 = _tt_mod.monotonic()
 
@@ -9820,14 +11332,20 @@ async def websocket_chat(ws: WebSocket):
                 _retr_ctx = _fcw(s["history"].get_messages(),
                                  getattr(s.get("character"), "name", "") or "")
                 try:
-                    _plan = await asyncio.to_thread(
-                        _rt.plan_retrieval, user_text, s["memory"], _retr_chat,
-                        _retr_ctx)
+                    if _plan_round:
+                        _plan = await asyncio.to_thread(
+                            _rt.plan_retrieval, user_text, s["memory"], _retr_chat,
+                            _retr_ctx)
+                    else:
+                        from persona.mood_appraisal import _TRIVIAL_RX as _triv_rx
+                        _plan = (None if _triv_rx.match(user_text.strip())
+                                 else _rt.RetrievalPlan())
                     if _plan is not None:
                         _recalled, _absent = _rt.execute_retrieval(
                             _plan, s["memory"], user_text=user_text)
                         print(f"[retrieval] {s.get('character_id','?')}: "
-                              f"recall={[r.title for r in _recalled]} absent={_absent}")
+                              f"recall={[r.title for r in _recalled]} absent={_absent}"
+                              + ("" if _plan_round else " [без план-раунда]"))
                 except Exception as _re:
                     print(f"[retrieval] error: {type(_re).__name__}: {_re}")
                 if "turn_timings" in s:
@@ -9856,20 +11374,14 @@ async def websocket_chat(ws: WebSocket):
             elif (_ab.ENABLED and s.get("identity") is not None
                     and _ab.brief_state(s["identity"])["enabled"]):
                 _extra_hints.append(
-                    "Утренняя сводка дня уже ВКЛЮЧЕНА (Господин подписан) — "
+                    "Утренняя сводка дня уже ВКЛЮЧЕНА (⟪Господин⟫ ⟪подписан|подписана⟫) — "
                     "не предлагай её и не спрашивай разрешения повторно; "
                     "доставляется она автоматически. Менять состав или "
-                    "отключать — configure_brief, только по его просьбе.")
+                    "отключать — configure_brief, только по ⟪его⟫ просьбе.")
 
             _body_block = _body_block_for_turn(s, user_text)
-            if _body_block:
-                _quirks_raise(s, "explicit_talk")
-                try:
-                    from services import gestures as _gst
-                    if _gst.find(user_text or ""):
-                        _quirks_raise(s, "gesture_in_explicit")
-                except Exception as _e:
-                    print(f"[quirks] жест: {type(_e).__name__}: {_e}")
+            _scene_block = _scene_block_for_turn(s, user_text)
+            _scene_turn_events(s, bool(_scene_block), user_text)
 
             _gs = _gestures.find(user_text) if user_text else []
             if _gs:
@@ -9880,7 +11392,7 @@ async def websocket_chat(ws: WebSocket):
                 from persona import lore as _lore
                 try:
                     _lore_index, _lore_blocks = _lore.lore_for_turn(
-                        s, user_text, query_embedding)
+                        s, user_text, query_embedding, passive=_passive)
                 except Exception as e:
                     print(f"[lore] пропуск хода: {type(e).__name__}: {e}")
 
@@ -9892,11 +11404,11 @@ async def websocket_chat(ws: WebSocket):
                         and not resolve_site(s["identity"], user_text)):
                     s["image_source_hint_shown"] = True
                     _extra_hints.append(
-                        "Господин просит картинки, но откуда их брать по такой "
-                        "теме он не говорил. Аниме-арты умеешь и так — "
+                        "⟪Господин⟫ просит картинки, но откуда их брать по такой "
+                        "теме ⟪он⟫ не ⟪говорил⟫. Аниме-арты умеешь и так — "
                         "search_anime_art (danbooru, поиск по тегам), источник "
                         "не нужен. Для прочего, если уместно — спроси, есть ли "
-                        "у него любимый сайт (запомнишь через "
+                        "у ⟪него⟫ любимый сайт (запомнишь через "
                         "set_image_source); настаивать не нужно, можешь и "
                         "просто поискать в общем вебе.")
 
@@ -9904,23 +11416,25 @@ async def websocket_chat(ws: WebSocket):
                 _cg_hint = gender_of(s.get("character"))
                 _extra_hints.append(
                     f"В этой сессии ты "
-                    f"{gpick(_cg_hint, 'показывала', 'показывал')} Господину "
+                    f"{gpick(_cg_hint, 'показывала', 'показывал')} ⟪Господину⟫ "
                     "картинку из "
-                    "интернета. Если он просит нарисовать ТЕБЯ похоже («в "
+                    "интернета. Если ⟪он⟫ просит нарисовать ТЕБЯ похоже («в "
                     "такой же позе», «повтори как на картинке», «сделай так "
                     "же») — это выполнимо, не отказывайся: вызывай draw с "
                     "коротким intent-ссылкой, например intent=\"в такой же "
                     f"позе, как на картинке, которую я "
                     f"{gpick(_cg_hint, 'показала', 'показал')}\" (+ пожелания "
-                    "Господина). Пересказывать картинку подробно НЕ нужно — "
+                    "⟪Господина|Госпожи⟫). Пересказывать картинку подробно НЕ нужно — "
                     "её теги система подставит референсом сама.")
 
             try:
                 from llm.backends import (length_creep_nudge as _lcn,
                                           style_wants_verbose as _swv_hint)
-                _creep = _lcn(s["history"].get_messages(),
-                              _swv_hint(getattr(s["character"],
-                                                "response_style", "")))
+                _creep = ""
+                if getattr(s["client"].backend, "length_creep_guard", True):
+                    _creep = _lcn(s["history"].get_messages(),
+                                  _swv_hint(getattr(s["character"],
+                                                    "response_style", "")))
                 if _creep:
                     _extra_hints.append(_creep)
                     print(f"[length] {s.get('character_id','?')}: ответы "
@@ -9932,7 +11446,7 @@ async def websocket_chat(ws: WebSocket):
                 _cg_fake = gender_of(s.get("character"))
                 _extra_hints.append(
                     "ВАЖНО: описание действия текстом («*отправляет снимок*», "
-                    "«вот фото») НИЧЕГО не отправляет — Господин изображения "
+                    "«вот фото») НИЧЕГО не отправляет — ⟪Господин⟫ изображения "
                     "НЕ получает. Реальная отправка только вызовом инструмента: "
                     "свой снимок/рисунок = draw; найденная в интернете картинка "
                     "= поиск (search_anime_art/search_images) и show_image. Не "
@@ -9975,11 +11489,9 @@ async def websocket_chat(ws: WebSocket):
 
             system_prompt, turn_tail = build_prompt_parts(
                 s["persona"],
-                memory=s["memory"],
+                **_turn_static_kwargs(s, tools),
                 query_embedding=query_embedding,
                 is_new_session=is_new,
-                tools=tools,
-                backend=s["client"].backend,
                 query_text=user_text,
                 draw_requested=draw_requested,
                 draw_max_rating=s["config"].drawing.max_rating,
@@ -9987,24 +11499,24 @@ async def websocket_chat(ws: WebSocket):
                 draw_recent=_recent_snapshots(s) if draw_requested else (),
                 draw_prev_level=_snapshot_ladder_level(s) if draw_requested else 0,
                 draw_contact=_contact_allowed() if draw_requested else False,
-                axis_examples=True,
-                drawing_boundaries=_get_drawing_boundaries(s),
-                current_outfit_label=_get_current_outfit_label(s),
                 scenario_note=_scenario_note,
                 aftereffect_note=_aftereffect_note,
-                quirks_note=_quirks_block(s),
                 recalled_records=_recalled,
                 absent_refs=_absent,
-                include_grammar=(not s["config"].session.grammar_polish
-                                 and s["client"].backend.needs_grammar_pass),
                 extra_sys_hints=_extra_hints or None,
                 document_blocks=_doc_blocks,
                 lore_index=_lore_index,
                 lore_blocks=_lore_blocks,
                 body_block=_body_block,
-                speech_guard=True,
+                scene_block=_scene_block,
                 recent_replies=_sg_recent,
+                wake_note=_wake.tail_note(s, gender_of(s["character"])),
             )
+            if getattr(s["config"].llm, "remote_base", ""):
+                _note_static_drift(s, system_prompt)
+                _note_window_shift(s)
+            if _single:
+                _remember_turn_prefix(s, system_prompt, tools)
 
             s["last_prompt"] = (system_prompt
                                 + (f"\n\n<!-- хвост хода (у точки генерации) -->\n{turn_tail}"
@@ -10093,6 +11605,20 @@ async def websocket_chat(ws: WebSocket):
 
             continuation_obs = None
 
+            def _on_mood_header(raw: str) -> None:
+                if _turn_mood["applied"]:
+                    return
+                _turn_mood["applied"] = True
+                _turn_mood["raw"] = raw
+                _apply_mood_verdict(s, _mood_inline.verdict(raw), source="шапка")
+
+            def _ask_user(payload: dict):
+                def _send(event: dict) -> None:
+                    asyncio.run_coroutine_threadsafe(ws.send_json(event), loop)
+                return _room_permissions.ask_and_wait(
+                    _send, payload,
+                    cancelled=lambda: bool(getattr(s["client"], "cancel_requested", False)))
+
             def run_chat():
                 nonlocal full_response
                 msgs = s["history"].get_messages()
@@ -10100,6 +11626,8 @@ async def websocket_chat(ws: WebSocket):
                     msgs = msgs + (continuation_obs
                                    if isinstance(continuation_obs, list)
                                    else [continuation_obs])
+                if _single:
+                    msgs = _mood_inline.wire_history(msgs)
                 from llm.llama_client import STREAM_RESET as _SR
                 from llm.llama_client import STREAM_SPLIT as _SP
                 nonlocal ui_segment, had_split
@@ -10128,6 +11656,7 @@ async def websocket_chat(ws: WebSocket):
                             loop)
 
                 from llm.backends import style_wants_verbose as _swv
+                s["ask_user"] = _ask_user
                 for token in s["client"].chat_with_tools(
                     messages=msgs,
                     system=system_prompt,
@@ -10138,9 +11667,10 @@ async def websocket_chat(ws: WebSocket):
                     char_gender=gender_of(s["character"]),
                     verbose_style=_swv(getattr(s["character"],
                                                "response_style", "")),
-                    deferred_pending=lambda: any(
-                        a.get("kind") in ("image", "change_outfit")
-                        for a in s["memory"].pending_actions),
+                    deferred_pending=lambda: _turn_ending_action_pending(
+                        s["memory"].pending_actions),
+                    single_turn=_single,
+                    on_mood_header=_on_mood_header if _single else None,
                 ):
                     if token is _SR:
                         seg, emitted, last_flush = "", 0, 0.0
@@ -10164,6 +11694,7 @@ async def websocket_chat(ws: WebSocket):
                         continue
                     seg += token
                     _flush()
+                s.pop("ask_user", None)
                 ui_segment = seg
                 full_response = buf_full + seg
                 return full_response
@@ -10191,11 +11722,30 @@ async def websocket_chat(ws: WebSocket):
                             await ws.send_json({"type": "response_stream_reset"})
                     print("[interrupt] генерация перебита новым сообщением — "
                           "ход перезапускается со склейкой")
+                    if _single:
+                        _flush_mood_marker(s)
                     _turn_interrupted = True
                     turn.release()
                     break
 
                 _round_stats = s["client"].last_stats
+
+                if _single:
+                    if not _turn_mood["applied"]:
+                        _turn_mood["applied"] = True
+                        print(f"[mood] {s.get('character_id','?')}: шапки "
+                              f"настроения в ответе нет — оценивает детектор")
+                        _late = await asyncio.to_thread(
+                            mood_appraisal.appraise,
+                            s["client"], s["character"], s["identity"],
+                            user_text or "", history=_mood_ctx,
+                            scenario_note="\n".join(
+                                x for x in (_scenario_appraisal_note(s),
+                                            _aftereffect_appraisal_note(s)) if x),
+                            extra_cues=_quirks_mood_cues(s),
+                        )
+                        _apply_mood_verdict(s, _late, source="детектор, шапки не было")
+                    _flush_mood_marker(s)
 
                 import uuid as _uuid
                 for _t in list(s["client"].last_tool_trace or [])[:3]:
@@ -10204,7 +11754,8 @@ async def websocket_chat(ws: WebSocket):
                         "role": "assistant", "content": None,
                         "tool_calls": [{"id": _tid, "type": "function",
                                         "function": {"name": _t["name"],
-                                                     "arguments": _t["arguments"]}}],
+                                                     "arguments": _trace_arguments(
+                                                         _t["name"], _t["arguments"])}}],
                     })
                     s["history"].add_message({
                         "role": "tool", "tool_call_id": _tid,
@@ -10226,6 +11777,8 @@ async def websocket_chat(ws: WebSocket):
                 )
                 clean_response = strip_trailing_filler(clean_response).strip()
                 clean_response = mood_mod.strip_mood_tag(clean_response).strip()
+                if _single:
+                    clean_response = _mood_inline.strip_headers(clean_response)
 
                 _fake_snippet = None
                 _retry = None
@@ -10299,21 +11852,18 @@ async def websocket_chat(ws: WebSocket):
                 )
                 if has_image_action:
                     s["pending_image_ack"] = clean_response or ""
+                    s["pending_image_ack_header"] = _turn_mood.get("raw")
 
                 if clean_response:
-                    if had_split:
-                        _ui_text = strip_tool_calls(ui_segment)
-                        _ui_text = strip_trailing_filler(_ui_text).strip()
-                        _ui_text = mood_mod.strip_mood_tag(_ui_text).strip()
-                    else:
-                        _ui_text = clean_response
                     await ws.send_json({
                         "type": "response",
-                        "text": _ui_text or clean_response,
+                        "text": _final_bubble_text(had_split, ui_segment,
+                                                   clean_response, _single),
                         "id_mood": _reply_mood_id(s),
                     })
                     if not has_image_action:
-                        _hist_add_assistant(s, clean_response)
+                        _hist_add_assistant(s, clean_response,
+                                            header=_turn_mood.pop("raw", None))
                         if _fake_snippet:
                             s["history"].add("user", (
                                 _FAKE_ACTION_INOCULATION_NEW

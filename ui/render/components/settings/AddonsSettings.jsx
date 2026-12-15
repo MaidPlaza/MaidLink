@@ -74,7 +74,7 @@ export default function AddonsSettings() {
         </div>
         {note && <div className={`settings-addons-note${noteOk ? ' is-ok' : ''}`}>{note}</div>}
         <div className="settings-addons-hint settings-addons-footnote">
-          Контент аддона применится после перезапуска. Переключение — сразу.
+          Аддон начинает действовать сразу после включения — перезапуск не нужен.
         </div>
       </div>
     </div>

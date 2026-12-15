@@ -38,11 +38,11 @@ def handle_set_location(args: dict, ctx: ToolContext) -> str:
         saved = save_location(ctx.memory, city)
     except GeocodeError as e:
         if e.kind == "not_found":
-            return f"Не нашла «{city}» на карте. Проверь название."
+            return f"Не ⟨нашла⟩ «{city}» на карте. Проверь название."
         if e.kind == "network":
             return "Не удалось связаться с сервисом геокодинга — проверьте интернет."
         return f"Не получилось сохранить: {e.message}"
     loc_label = saved["city"]
     if saved.get("country"):
         loc_label += f", {saved['country']}"
-    return f"Запомнила: {loc_label}. Теперь знаю где ты живёшь."
+    return f"⟨Запомнила⟩: {loc_label}. Теперь знаю где ты живёшь."

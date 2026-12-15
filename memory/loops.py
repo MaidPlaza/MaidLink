@@ -29,6 +29,7 @@ _SUBJ_ALIAS = {
     "персонаж": LOOP_SUBJ_MINE, "себя": LOOP_SUBJ_MINE, "свое": LOOP_SUBJ_MINE,
     "пользователь": LOOP_SUBJ_USER, "пользователя": LOOP_SUBJ_USER,
     "господин": LOOP_SUBJ_USER, "хозяин": LOOP_SUBJ_USER, "юзер": LOOP_SUBJ_USER,
+    "госпожа": LOOP_SUBJ_USER, "хозяйка": LOOP_SUBJ_USER,
 }
 
 LOOP_SAL_ACTIVE = "активная"

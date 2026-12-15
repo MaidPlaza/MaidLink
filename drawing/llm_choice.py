@@ -28,6 +28,7 @@ def format_chat_boundaries(
     default_outfit_id: str | None = None,
     outfit_label: str | None = None,
     honorific: str = "Господин",
+    outfit_in_tail: bool = False,
 ) -> str:
     outfits = catalog.compatible_outfits(
         renderer_id=renderer_id,
@@ -68,7 +69,7 @@ def format_chat_boundaries(
     lines.append(
         "Снимок (инструмент draw): в своём цифровом мире ты можешь поймать себя "
         f"в кадр — какая ты сейчас, где и чем {gpick(character_gender, 'занята', 'занят')} "
-        "— и отправить собеседнику. " + outfit_rule
+        "— и отправить ⟪собеседнику⟫. " + outfit_rule
     )
     lines.append("")
 
@@ -77,7 +78,16 @@ def format_chat_boundaries(
         return (o.name if o else "") or oid
 
     effective_oid = current_portrait_outfit_id or default_outfit_id
-    if outfit_label:
+    if outfit_in_tail:
+        if outfit_label:
+            lines.append(outfit_label.strip())
+        if default_outfit_id:
+            lines.append(
+                f"Твой обычный наряд — {_oname(default_outfit_id)} "
+                f"(outfit_id={default_outfit_id}): в него ты возвращаешься, когда "
+                f"ничего другого не надето; «вернись в своё» = change_outfit в него."
+            )
+    elif outfit_label:
         lines.append(outfit_label.strip())
     elif effective_oid:
         line = f"На тебе сейчас: {_oname(effective_oid)} (outfit_id={effective_oid})"
@@ -88,7 +98,8 @@ def format_chat_boundaries(
         lines.append(line)
     else:
         lines.append("Сейчас на портрете базовый вид (никакой outfit_id не активен).")
-    if default_outfit_id and effective_oid and effective_oid != default_outfit_id:
+    if (not outfit_in_tail and default_outfit_id and effective_oid
+            and effective_oid != default_outfit_id):
         lines.append(
             f"Твой обычный наряд — {_oname(default_outfit_id)} "
             f"(outfit_id={default_outfit_id}): «вернись в своё» = change_outfit в него."
@@ -128,7 +139,7 @@ def format_chat_boundaries(
                 "отрисованы заранее, смена мгновенна) — по неподготовленному "
                 f"change_outfit не сработает. Подготовку запускает только "
                 f"{honorific} в панели гардероба; нужен неготовый наряд — "
-                f"попроси его об этом. Для тебя это «подгонка наряда», говори о "
+                f"попроси ⟪его⟫ об этом. Для тебя это «подгонка наряда», говори о "
                 "ней в характере, без слова «система»."
             )
     else:
@@ -200,10 +211,10 @@ def build_choice_prompt(
     poses = catalog.compatible_poses(renderer_id=renderer_id, max_rating=max_rating)
 
     sections: list[str] = []
-    sections.append(f"Ты — {character_name}. Пользователь попросил тебя нарисовать что-то.")
+    sections.append(f"Ты — {character_name}. ⟪Пользователь|Собеседница⟫ ⟪попросил⟫ тебя нарисовать что-то.")
     sections.append("")
     sections.append("Твоя задача — выбрать какие именно ассеты использовать для рисунка.")
-    sections.append("Ты НЕ пишешь промпт сама — есть готовые ассеты, ты выбираешь из них.")
+    sections.append("Ты НЕ пишешь промпт ⟨сама⟩ — есть готовые ассеты, ты выбираешь из них.")
     sections.append("")
 
     if current_portrait_outfit_id:
@@ -216,7 +227,7 @@ def build_choice_prompt(
         )
         sections.append(
             "<текущий_наряд>\n"
-            f"Сейчас ты одета в: {outfit_label}.\n"
+            f"Сейчас ты ⟨одета⟩ в: {outfit_label}.\n"
             "Действие рисунка происходит СЕЙЧАС — ты в ЭТОМ ЖЕ наряде.\n"
             f"ВСЕГДА бери outfit_id={current_portrait_outfit_id!r}, даже если\n"
             "intent упоминает другую одежду. Сменить наряд можно ТОЛЬКО через\n"
@@ -336,7 +347,7 @@ def _format_boundaries_block(max_rating: str, current_tier: str) -> str:
 
 
 def _format_request_block(user_intent: str) -> str:
-    intent = user_intent.strip() or "(пользователь не уточнил — выбери на своё усмотрение в соответствии с настроением чата)"
+    intent = user_intent.strip() or "(⟪пользователь|собеседница⟫ не ⟪уточнил⟫ — выбери на своё усмотрение в соответствии с настроением чата)"
     return f"<контекст_запроса>\n{intent}\n</контекст_запроса>"
 
 

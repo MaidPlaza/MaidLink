@@ -74,7 +74,7 @@ def format_sources_prompt(identity) -> str:
     if not sources:
         return ""
     lines = ["<источники_картинок>",
-             "Господин задал, где искать картинки по темам. Если его запрос "
+             "⟪Господин⟫ ⟪задал⟫, где искать картинки по темам. Если ⟪его⟫ запрос "
              "про такую тему — передавай site в search_images:"]
     for s in sources:
         lines.append(f"- {s.get('topic')} → {s.get('site')}")

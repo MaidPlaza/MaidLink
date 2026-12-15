@@ -214,9 +214,12 @@ def apply_goal_drip(identity, character) -> dict[str, float]:
         st.source = "evolved"
         hist = getattr(st, "history", None)
         if isinstance(hist, list):
+            from persona.gender import user_forms_for
             hist.append({"delta": 0.0, "applied": new - old, "value_before": old,
                          "value_after": new, "momentum_after": float(getattr(st, "axis_momentum", 0.0)),
-                         "reason": "пожелание Господина: капля к цели", "evidence": "",
+                         "reason": user_forms_for(
+                             character, "пожелание ⟪Господина|Госпожи⟫: капля к цели"),
+                         "evidence": "",
                          "stimulus": "", "timestamp": time.time()})
         moved[axis] = new - old
     return moved

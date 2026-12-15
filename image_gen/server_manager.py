@@ -21,6 +21,17 @@ _FROZEN = getattr(sys, "frozen", False)
 LOG_NAME = "comfyui"
 LOG_MAX_BYTES = 5 * 1024 * 1024
 
+_BOOT_CUDA_VISIBLE = os.environ.get("CUDA_VISIBLE_DEVICES")
+
+
+def _restore_gpu_visibility(env: dict) -> dict:
+    boot = (_BOOT_CUDA_VISIBLE or "").strip()
+    if boot:
+        env["CUDA_VISIBLE_DEVICES"] = boot
+    else:
+        env.pop("CUDA_VISIBLE_DEVICES", None)
+    return env
+
 
 class ComfyUIServerManager:
     def __init__(self, config: ImageGenConfig, project_root: Path,
@@ -93,7 +104,7 @@ class ComfyUIServerManager:
             if _FROZEN:
                 creationflags |= subprocess.CREATE_NO_WINDOW
 
-        env = dict(os.environ)
+        env = _restore_gpu_visibility(dict(os.environ))
         env[child_auth.COMFY_TOKEN_ENV] = child_auth.key(child_auth.COMFY)
         out = self._open_log() if _FROZEN else None
         if out is not None:
@@ -236,3 +247,21 @@ class ComfyUIServerManager:
             return
         print("[comfy-mgr] ComfyUI не отвечает — поднимаю перед рендером...")
         self.start()
+
+    def recover(self, wait_sec: float = 20.0) -> bool:
+        if self.held or self.is_responsive(timeout_sec=2.0):
+            return False
+        proc = self._proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.wait(timeout=wait_sec)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    pass
+        code = proc.returncode if proc is not None else None
+        print(f"[comfy-mgr] ComfyUI умер посреди работы (код выхода {code}) — поднимаю заново...")
+        self.start()
+        return True

@@ -14,6 +14,11 @@ DEFAULT_HONORIFIC_BY_GENDER: dict[str, str] = {
     "female": "Госпожа",
 }
 DEFAULT_HONORIFIC = "Господин"
+FEMALE_HONORIFICS: dict[str, str] = {
+    "Господин": "Госпожа",
+    "Хозяин": "Хозяйка",
+    "Герой": "Героиня",
+}
 
 _CASUAL_SPEECH_MARKERS = ("груб", "фамиль", "развяз", "casual", "rude")
 _INTIMATE_SHIFT_TIERS = ("close", "intimate")
@@ -26,9 +31,11 @@ def resolve_honorific(character: "Character", *, override: str = "") -> str:
     ss = getattr(character, "speaking_style", None)
     explicit = (ss.honorific if ss else "") or ""
     explicit = explicit.strip()
-    if explicit:
-        return explicit
     user_gender = getattr(character, "user_gender", "") or ""
+    if explicit:
+        if user_gender == "female":
+            return FEMALE_HONORIFICS.get(explicit, explicit)
+        return explicit
     return DEFAULT_HONORIFIC_BY_GENDER.get(user_gender, DEFAULT_HONORIFIC)
 
 
@@ -57,6 +64,7 @@ _HONORIFIC_FORMS = {
     "господин": "Господин", "господине": "Господин", "господином": "Господин",
     "хозяин": "Хозяин", "хозяине": "Хозяин", "хозяином": "Хозяин",
     "госпожа": "Госпожа", "госпоже": "Госпожа", "госпожой": "Госпожа",
+    "хозяйка": "Хозяйка", "хозяйке": "Хозяйка", "хозяйкой": "Хозяйка",
     "повелитель": "Повелитель", "повелителю": "Повелитель", "повелителем": "Повелитель",
     "мастер": "Мастер", "мастером": "Мастер", "сэр": "сэр", "сэром": "сэр",
 }

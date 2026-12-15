@@ -88,15 +88,6 @@ class ReminderDeliveryJob(BackgroundJob):
         message_failed = record.details.get("message_failed", False)
 
         if not message_sent and not message_failed:
-            from persona.prompt_builder import build_system_prompt
-            from persona.prompt_context import ContextSpec
-            _hist = state.get("history")
-            system_prompt = build_system_prompt(
-                state.get("persona"),
-                spec=ContextSpec.reminder(),
-                memory=memory,
-                dialogue=_hist.get_messages() if _hist else None,
-            )
             self_a = "" if (character.gender or "female").lower() == "male" else "а"
             if kind == "recurring":
                 from services.recurring_schedule import describe_schedule
@@ -118,18 +109,38 @@ class ReminderDeliveryJob(BackgroundJob):
                     self_a=self_a,
                 )
 
+            def _generate() -> tuple[str, str | None]:
+                try:
+                    import api.server as _srv
+                    res = (None if state.get("turn_busy") else
+                           _srv._event_turn(state, user_prompt, apply_mood=False))
+                except Exception as e:
+                    ctx.log(f"ход-событие не вышел ({type(e).__name__}: {e}) — прежний путь")
+                    res = None
+                if res is not None:
+                    return res[0], (res[1] or "")
+                from persona.prompt_builder import build_system_prompt
+                from persona.prompt_context import ContextSpec
+                _hist = state.get("history")
+                system_prompt = build_system_prompt(
+                    state.get("persona"),
+                    spec=ContextSpec.reminder(),
+                    memory=memory,
+                    dialogue=_hist.get_messages() if _hist else None,
+                )
+                return client.chat(
+                    messages=[{"role": "user", "content": user_prompt}],
+                    system=system_prompt,
+                    thinking=False,
+                    label=f"Reminder delivery [{record.record_id}]",
+                ), None
+
             loop = asyncio.get_event_loop()
             ctx.log(f"generating message for [{record.record_id}]: {description[:60]}")
             try:
-                response = await loop.run_in_executor(
-                    None,
-                    lambda: client.chat(
-                        messages=[{"role": "user", "content": user_prompt}],
-                        system=system_prompt,
-                        thinking=False,
-                        label=f"Reminder delivery [{record.record_id}]",
-                    ),
-                )
+                response, mood_header = await loop.run_in_executor(None, _generate)
+                if mood_header is not None:
+                    record.details["message_mood_header"] = mood_header
                 import re
                 message_text = (response or "").strip()
                 message_text = re.sub(r"[一-鿿㐀-䶿　-〿]+", "", message_text).strip()
@@ -153,6 +164,13 @@ class ReminderDeliveryJob(BackgroundJob):
             ws = state.get("active_ws")
             if ws is None:
                 return JobResult.skipped(reason="ws disappeared mid-flow")
+            mood_header = record.details.pop("message_mood_header", None)
+            if mood_header is not None:
+                try:
+                    import api.server as _srv
+                    _srv._event_turn_apply_mood(state, mood_header)
+                except Exception as e:
+                    ctx.log(f"WARN: шапка настроения не применена: {type(e).__name__}: {e}")
             try:
                 await ws.send_json({
                     "type": "response",
@@ -160,7 +178,15 @@ class ReminderDeliveryJob(BackgroundJob):
                 })
                 history = state.get("history")
                 if history is not None:
-                    history.add("assistant", message_text)
+                    _meta = None
+                    if mood_header:
+                        try:
+                            _meta = _srv._mood_meta(state)
+                            if _meta is not None and mood_header.strip().lower() != "нет":
+                                _meta = dict(_meta, header=mood_header.strip())
+                        except Exception:
+                            _meta = None
+                    history.add("assistant", message_text, mood=_meta)
                 record.details["message_sent"] = True
                 sent_llm_message = True
                 try:

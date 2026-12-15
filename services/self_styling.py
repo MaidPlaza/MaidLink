@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import re
 
 ACCESSORY_CAP = 6
 MAKEUP_CAP = 6
@@ -130,10 +131,13 @@ WEARABLES: dict[str, tuple[str, ...]] = {
              "chain bracelet", "wristband", "wrist cuffs", "wrist scrunchie",
              "wrist ribbon", "wrist flower", "wristwatch", "armband",
              "armlet", "arm ribbon", "arm garter", "ring", "thumb ring",
-             "wedding ring", "hand jewel"),
+             "wedding ring", "hand jewel",
+             "sleeve garter"),
     "ноги": ("anklet", "thigh strap", "thighlet", "leg ribbon", "thigh ribbon",
              "legwear garter", "leg belt", "ankle garter"),
-    "тело": ("brooch", "corsage", "belly chain", "harness", "chest harness"),
+    "тело": ("brooch", "corsage", "belly chain", "harness", "chest harness",
+             "pocket watch", "lapel pin", "tie clip", "aiguillette",
+             "suspenders", "boutonniere", "wallet chain"),
     "хвост": ("tail ornament", "tail bow", "tail ribbon", "tail bell",
               "fake tail"),
 }
@@ -165,7 +169,8 @@ WEARABLES_NSFW: dict[str, tuple[str, ...]] = {
                   "pussy piercing", "clitoris ring", "labia piercing"),
     "ошейник и оковы": ("collar", "animal collar", "padlocked collar", "leash",
                         "cuffs", "handcuffs", "shackles", "shibari",
-                        "crotch rope", "chastity belt", "nipple clamps"),
+                        "crotch rope", "chastity belt", "nipple clamps",
+                        "chastity cage"),
     "игрушки": ("remote control vibrator", "egg vibrator",
                 "vibrator under clothes", "vibrator under panties",
                 "butt plug", "jewel butt plug", "anal tail", "cock ring"),
@@ -210,6 +215,10 @@ UNDERWEAR: dict[str, tuple[str, ...]] = {
     "подвязки": ("garter belt", "garter straps"),
     "неявное": ("bra", "panties", "lingerie", BASIC_SET),
 }
+MALE_UNDERWEAR_BASE_TAG = "male underwear"
+UW_MALE: tuple[str, ...] = ("boxers", "briefs", "boxer briefs", "jockstrap")
+UW_MALE_SECTION = "мужское"
+UNDERWEAR[UW_MALE_SECTION] = UW_MALE + (MALE_UNDERWEAR_BASE_TAG,)
 LEGACY_UW_TO_SET: dict[str, str] = {
     part: key for key, parts in UNDERWEAR_SETS.items() for part in parts}
 UW_REMOVED: frozenset[str] = frozenset({
@@ -236,7 +245,11 @@ _TIER_GATE_NOTE = {
 UNDERWEAR_BASE_TAG = "lingerie"
 
 UNDERWEAR_IMPLICIT: frozenset[str] = frozenset({"lingerie", "bra", "panties",
-                                                BASIC_SET})
+                                                BASIC_SET, MALE_UNDERWEAR_BASE_TAG})
+
+
+def underwear_base_tag(male: bool = False) -> str:
+    return MALE_UNDERWEAR_BASE_TAG if male else UNDERWEAR_BASE_TAG
 
 
 _CANON: dict[str, object] | None = None
@@ -712,7 +725,51 @@ GENDER_ONLY: dict[str, str] = {
     "pasties": "female", "heart pasties": "female", "cross pasties": "female",
     "tape on nipples": "female", "maebari": "female",
 }
-SLOT_GENDER: dict[str, str] = {"underwear": "female"}
+FEMININE_ITEMS: frozenset[str] = frozenset({
+    "twintails", "low twintails", "short twintails", "uneven twintails",
+    "two side up", "one side up", "side ponytail", "folded ponytail",
+    "split ponytail", "twin braids", "low twin braids", "crown braid",
+    "half up braid", "braided bun", "french braid", "double bun",
+    "cone hair bun", "donut hair bun", "heart hair bun", "hair rings",
+    "ringlets", "drill hair", "twin drills", "drill sidelocks",
+    "lipstick", "lipgloss", "mascara", "glitter makeup", "toenail polish",
+    "bow earrings", "pom pom earrings", "cherry earrings",
+    "ribbon choker", "frilled choker", "neck ribbon", "pearl necklace",
+    "flower necklace", "heart collar",
+    "hair ribbon", "tress ribbon", "hair bow", "hair flower", "bow hairband",
+    "frilled hairband", "lolita hairband", "flower hairband",
+    "hair scrunchie", "hair bobbles", "kanzashi", "hair bell",
+    "heart hair ornament", "butterfly hair ornament", "rabbit hair ornament",
+    "cat hair ornament", "pom pom hair ornament",
+    "tiara", "mini crown", "diadem", "fascinator", "veil",
+    "wrist scrunchie", "wrist ribbon", "wrist flower", "arm ribbon",
+    "pearl bracelet", "flower bracelet",
+    "leg ribbon", "thigh ribbon", "legwear garter", "thighlet", "ankle garter",
+    "corsage", "belly chain", "tail bow", "tail ribbon",
+    "vibrator under panties", "chastity belt",
+})
+MASCULINE_ITEMS: frozenset[str] = frozenset({
+    "pocket watch", "lapel pin", "tie clip", "aiguillette", "suspenders",
+    "boutonniere", "wallet chain", "sleeve garter",
+})
+BUTLER_REVIEW_ITEMS: frozenset[str] = frozenset({
+    *WEARABLES["серьги"], *WEARABLES["волосы"],
+    "choker", "o-ring choker", "pendant choker",
+    "belt collar", "spiked collar", "metal collar", "studded collar",
+    "eyeliner", "eyeshadow", "nail polish", "nail art",
+    "ponytail", "high ponytail", "low ponytail", "short ponytail",
+    "front ponytail", "braid", "single braid", "side braid", "front braid",
+    "braided ponytail", "rope braid",
+}) - FEMININE_ITEMS
+GENDER_ONLY.update({t: "female" for t in FEMININE_ITEMS})
+GENDER_ONLY.update({t: "female" for t in BUTLER_REVIEW_ITEMS})
+GENDER_ONLY.update({t: "male" for t in MASCULINE_ITEMS})
+GENDER_ONLY.update({t: "female" for sec, tags in UNDERWEAR.items()
+                    if sec != UW_MALE_SECTION for t in tags})
+GENDER_ONLY.update({p: "female" for parts in UNDERWEAR_SETS.values() for p in parts})
+GENDER_ONLY.update({t: "male" for t in UNDERWEAR[UW_MALE_SECTION]})
+GENDER_ONLY["chastity cage"] = "male"
+SLOT_GENDER: dict[str, str] = {}
 _BODY_RU = {"animal_ears": "звериных ушей", "tail": "хвоста", "horns": "рогов"}
 _ANIMAL_EAR_WORDS = frozenset({
     "animal", "fox", "cat", "dog", "wolf", "rabbit", "horse", "cow", "mouse",
@@ -775,6 +832,24 @@ def body_of(identity) -> dict | None:
     return dict(b) if isinstance(b, dict) else None
 
 
+def item_gender(item: str) -> str:
+    t = (item or "").strip().lower()
+    return GENDER_ONLY.get(t) or GENDER_ONLY.get(allowance_key(t), "")
+
+
+def design_gender_misfits(gender: str, default_styling=None,
+                          unlocked_styling=None) -> list[str]:
+    mine = (gender or "").strip().lower()
+    if not mine:
+        return []
+    d = normalize_design_styling(default_styling)
+    tags = [d["hair"]["style"], d["hair"]["texture"], d["hair"]["bangs"],
+            *d["hair"]["extras"], *d["makeup"], *d["accessories"],
+            *d["underwear"], *d["intimate"],
+            *normalize_unlocked_styling(unlocked_styling)]
+    return sorted({t for t in tags if t and item_gender(t) not in ("", mine)})
+
+
 def fits_body(item: str, body) -> bool:
     if not body:
         return True
@@ -785,7 +860,7 @@ def fits_body(item: str, body) -> bool:
     no = BODY_EXCLUDES.get(t)
     if no and body.get(no):
         return False
-    g = GENDER_ONLY.get(t)
+    g = item_gender(t)
     if g and body.get("gender") and body.get("gender") != g:
         return False
     sg = SLOT_GENDER.get(route_tag(t) or "")
@@ -808,6 +883,17 @@ def body_refusal(item: str, body) -> str:
         return f"у тебя нет {_BODY_RU.get(need, need)}"
     if not slot_fits_body(route_tag(t) or "", body):
         return "бельё для тебя сейчас недоступно"
+    g, mine = item_gender(t), str((body or {}).get("gender") or "")
+    if g and mine and g != mine:
+        k = allowance_key(t)
+        if route_tag(k) == "underwear":
+            return ("это женское бельё — тебе не подойдёт" if g == "female"
+                    else "это мужское бельё — тебе не подойдёт")
+        if k in BUTLER_REVIEW_ITEMS:
+            return "для тебя это сейчас недоступно"
+        if k in (FEMININE_ITEMS | MASCULINE_ITEMS):
+            return ("это женская вещь — тебе не подойдёт" if g == "female"
+                    else "это мужская вещь — тебе не подойдёт")
     need = hair_min_length(t)
     have = str((body or {}).get("hair_length") or "")
     if not _length_ok(have, need):
@@ -964,7 +1050,9 @@ COLORLESS: frozenset[str] = frozenset({
     "metal collar", "belly chain",
     "tape on nipples", "maebari", "nipple rings", "nipple bar",
     "nipple jewelry", "nipple clamps", "pussy piercing", "clitoris ring",
-    "handcuffs", "shackles", "chastity belt", "cock ring",
+    "handcuffs", "shackles", "chastity belt", "cock ring", "chastity cage",
+    "pocket watch", "lapel pin", "tie clip", "aiguillette", "suspenders",
+    "boutonniere", "wallet chain", "sleeve garter",
     *UW_BRA_CUTS, *UW_PANTIES_CUTS,
 })
 COLOR_FORMS: dict[str, str] = {
@@ -988,6 +1076,8 @@ COLOR_PALETTES: dict[str, tuple[str, ...]] = {
     "sunglasses": ("blue", "brown", "green", "orange", "pink", "purple",
                    "red", "yellow"),
 }
+_MALE_UNDERWEAR_COLORS = ("black", "blue", "grey", "red", "white")
+COLOR_PALETTES.update({t: _MALE_UNDERWEAR_COLORS for t in UNDERWEAR[UW_MALE_SECTION]})
 
 
 def color_word(word: str) -> str | None:
@@ -1192,6 +1282,7 @@ _COLOR_FAMILY: dict[str, str] = {
     "mouth mask": "mask", "surgical mask": "mask", "domino mask": "mask",
     "half mask": "mask", "masquerade mask": "mask",
     "shibari": "rope", "crotch rope": "rope",
+    **{t: MALE_UNDERWEAR_BASE_TAG for t in UW_MALE},
 }
 _OWN_COLOR_TAG = frozenset({"sports bra", "thong", "pearl thong"})
 
@@ -1557,6 +1648,8 @@ def _uw_family(core: str) -> str | None:
         return "panties"
     if core in ("g-string", "fundoshi", "strapless bottom"):
         return "panties"
+    if core in UW_MALE or core == MALE_UNDERWEAR_BASE_TAG:
+        return "male"
     return None
 
 
@@ -1635,7 +1728,7 @@ def underwear_zone_of(tag: str) -> str:
     core = style_core(tag)
     if _uw_family(core) == "bra" or core in _PASTIES:
         return "top"
-    if _uw_family(core) == "panties" or core == "maebari":
+    if _uw_family(core) in ("panties", "male") or core == "maebari":
         return "bottom"
     if core in ("garter belt", "garter straps"):
         return "bottom"
@@ -1648,9 +1741,14 @@ _UW_SET_ITEMS = frozenset({"bodystocking", "teddy", "nightgown"})
 _PASTIES = frozenset({"pasties", "heart pasties", "cross pasties", "tape on nipples"})
 
 
+_UW_NOT_ITEM_RX = re.compile(
+    r"^(?:unworn|holding|removing|presenting removed|hand in (?:own|another's)"
+    r"|fingering through|vibrator under|dildo under|penis in|cum in|cum on) ")
+
+
 def underwear_item_zone(tag: str) -> str | None:
     t = (tag or "").strip().lower()
-    if not t or t.startswith("no "):
+    if not t or t.startswith("no ") or _UW_NOT_ITEM_RX.search(t):
         return None
     core = style_core(t)
     if core == UNDERWEAR_BASE_TAG:
@@ -1710,6 +1808,7 @@ def options_catalog(cur_len: str = "", category: str = "",
     c = _canon()
     parts: list[str] = []
     colors_on = isinstance(allowed, Allowance)
+    male = (getattr(allowed, "body", None) or {}).get("gender") == "male"
 
     def ok(tags):
         return [with_open_colors(t, allowed) for t in tags
@@ -1735,23 +1834,45 @@ def options_catalog(cur_len: str = "", category: str = "",
             + (", ".join(ok(c["extras"])) or "—")
             + "\n  Длина волос и стрижки НЕ меняются — только укладка.")
     if category in ("", "makeup"):
+        if male:
+            col = [t for t in c["makeup"]
+                   if tag_allowed(t, allowed) and is_colorable(t)]
+            hint = (f"\n  Цвет добавляй словом: «black {col[0]}». Новый цвет того "
+                    "же типа сам заменит прежний — снимать отдельно не нужно."
+                    if col else "")
+        else:
+            hint = ("\n  Цвет добавляй словом: «red lipstick», «blue eyeshadow», "
+                    "«black nail polish». Новый цвет того же типа сам заменит "
+                    "прежний — снимать отдельно не нужно.")
         parts.append(
             f"МАКИЯЖ (до {MAKEUP_CAP}): " + (", ".join(ok(c["makeup"])) or "—")
-            + "\n  Цвет добавляй словом: «red lipstick», «blue eyeshadow», "
-              "«black nail polish». Новый цвет того же типа сам заменит "
-              "прежний — снимать отдельно не нужно.")
+            + hint)
     if category in ("", "accessories"):
         parts.append(
             f"АКСЕССУАРЫ (до {ACCESSORY_CAP}): "
             + (secs_of(c["wearables"], "; ") or "—")
-            + "\n  Цвет/материал — словом: «gold earrings», «pearl necklace», "
-              "«red ribbon choker».")
+            + ("\n  Цвет/материал — словом: «gold bracelet», «red armband», "
+               "«black necklace»." if male else
+               "\n  Цвет/материал — словом: «gold earrings», «pearl necklace», "
+               "«red ribbon choker»."))
     def gate_note(ok: bool, slot: str) -> str:
         return "" if ok else _TIER_GATE_NOTE[SLOT_MIN_TIER[slot]]
 
-    if (allow_nsfw and category in ("", "underwear", "intimate")
+    if (allow_nsfw and male and category in ("", "underwear", "intimate")
             and slot_fits_body("underwear", getattr(allowed, "body", None))):
-        secs = secs_of(c["underwear"], "\n  ") or "—"
+        own = ", ".join(ok(c["underwear"].get(UW_MALE_SECTION, ()))) or "—"
+        parts.append(
+            f"БЕЛЬЁ, 18+ (одна вещь). Видно ТОЛЬКО на откровенных кадрах; базовый "
+            f"«{MALE_UNDERWEAR_BASE_TAG}» система ставит там сама. Простое — в "
+            f"любом из цветов ({', '.join(_MALE_UNDERWEAR_COLORS)}), словом: "
+            f"«black {MALE_UNDERWEAR_BASE_TAG}». Свой фасон — из открытых, в "
+            f"открытом цвете: «black boxer briefs». Новое само заменит "
+            f"прежнее:\n  {own}"
+            f"{gate_note(underwear_ok, 'underwear')}")
+    elif (allow_nsfw and category in ("", "underwear", "intimate")
+            and slot_fits_body("underwear", getattr(allowed, "body", None))):
+        secs = secs_of({s: t for s, t in c["underwear"].items()
+                        if s != UW_MALE_SECTION}, "\n  ") or "—"
         parts.append(
             f"БЕЛЬЁ, 18+ (до {UNDERWEAR_CAP}). Видно ТОЛЬКО на откровенных "
             f"кадрах; базовый «lingerie» система ставит там сама. Собирается так: "
@@ -1811,7 +1932,10 @@ def category_hint(slot: str, cur_len: str = "", allowed=None) -> str:
     if slot == "accessory":
         return "Носимое: " + secs_of(c["wearables"])
     if slot == "underwear":
-        return "Бельё (18+): " + secs_of(c["underwear"])
+        male = (getattr(allowed, "body", None) or {}).get("gender") == "male"
+        return "Бельё (18+): " + secs_of(
+            {s: t for s, t in c["underwear"].items()
+             if (s == UW_MALE_SECTION) == male})
     if slot == "intimate":
         return "Интимные украшения (18+): " + secs_of(c["wearables_nsfw"])
     return ""

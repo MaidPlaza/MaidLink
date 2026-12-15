@@ -71,11 +71,12 @@ def resolve_text(v, backend: str = "") -> str:
 def fill(text: str, *, name: str = "", honorific: str = "", gender: str = "female") -> str:
     if not text:
         return ""
-    from persona.gender import fill_forms
+    from persona.gender import CharGender, fill_forms
     male = (gender or "").strip().lower() == "male"
     text = (text.replace("{name}", name or ("он" if male else "она"))
                 .replace("{honorific}", honorific or "Господин"))
-    return fill_forms(text, "male" if male else "female")
+    return fill_forms(text, CharGender("male" if male else "female",
+                                       getattr(gender, "user", "male")))
 
 
 @dataclass
@@ -185,7 +186,10 @@ class Scenario:
 
     @property
     def display_title(self) -> str:
-        return self.title or self.id
+        return self.title_for("female")
+
+    def title_for(self, gender: str = "female") -> str:
+        return fill(self.title, gender=gender) or self.id
 
     def note_for(self, backend: str = "") -> str:
         return resolve_text(self.note, backend)
@@ -243,15 +247,17 @@ def render_block(sc: Scenario, turn: int, *, backend: str = "", honorific: str =
 def start_marker_text(sc: Scenario, *, name: str = "", honorific: str = "",
                       gender: str = "female") -> str:
     body = fill(sc.memory_start, name=name, honorific=honorific, gender=gender)
-    return (f"(Сценарий «{sc.display_title}» начался: {body})" if body
-            else f"(Сценарий «{sc.display_title}» начался.)")
+    title = sc.title_for(gender)
+    return (f"(Сценарий «{title}» начался: {body})" if body
+            else f"(Сценарий «{title}» начался.)")
 
 
 def end_marker_text(sc: Scenario, *, name: str = "", honorific: str = "",
                     gender: str = "female") -> str:
     body = fill(sc.memory_end, name=name, honorific=honorific, gender=gender)
-    return (f"(Сценарий «{sc.display_title}» завершён: {body})" if body
-            else f"(Сценарий «{sc.display_title}» завершён.)")
+    title = sc.title_for(gender)
+    return (f"(Сценарий «{title}» завершён: {body})" if body
+            else f"(Сценарий «{title}» завершён.)")
 
 
 @dataclass

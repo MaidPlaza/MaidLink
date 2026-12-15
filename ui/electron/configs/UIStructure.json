@@ -571,6 +571,68 @@
     "Chat.CharacterInformation.Traits.Trait.Special.Background": "rgba(166, 61, 119, 0.10)",
     "Chat.CharacterInformation.Traits.Trait.Special.BorderRadius": "0 4px 4px 0"
   },
+  "Chat.CharacterInformation.Hook": {
+    "Chat.CharacterInformation.Hook.MarginTop": "3px",
+    "Chat.CharacterInformation.Hook.Font": "Inter, sans-serif",
+    "Chat.CharacterInformation.Hook.FontSize": "10px",
+    "Chat.CharacterInformation.Hook.Opacity": "0.9",
+    "Chat.CharacterInformation.Hook.Label.Font": "'JetBrains Mono', monospace",
+    "Chat.CharacterInformation.Hook.Label.FontSize": "9px",
+    "Chat.CharacterInformation.Hook.Label.LetterSpacing": "0.06em",
+    "Chat.CharacterInformation.Hook.Label.Opacity": "0.65",
+    "Chat.CharacterInformation.Hook.Label.MarginRight": "6px"
+  },
+  "Chat.CharacterInformation.Emerging": {
+    "Chat.CharacterInformation.Emerging.Note.Font": "Inter, sans-serif",
+    "Chat.CharacterInformation.Emerging.Note.FontSize": "10px",
+    "Chat.CharacterInformation.Emerging.Note.Opacity": "0.7",
+    "Chat.CharacterInformation.Emerging.Item.PaddingLeft": "8px",
+    "Chat.CharacterInformation.Emerging.Item.BorderLeft": "2px dashed #C0729B",
+    "Chat.CharacterInformation.Emerging.Item.Special.BorderLeft": "3px dashed #A63D77",
+    "Chat.CharacterInformation.Emerging.Text.Font": "'Rubik', sans-serif",
+    "Chat.CharacterInformation.Emerging.Text.FontSize": "13px",
+    "Chat.CharacterInformation.Emerging.Text.FontWeight": "600",
+    "Chat.CharacterInformation.Emerging.Text.Opacity": "0.85",
+    "Chat.CharacterInformation.Emerging.Pips.Gap": "4px",
+    "Chat.CharacterInformation.Emerging.Pip.Size": "7px",
+    "Chat.CharacterInformation.Emerging.Pip.BorderRadius": "50%",
+    "Chat.CharacterInformation.Emerging.Pip.Border": "1px solid #C0729B",
+    "Chat.CharacterInformation.Emerging.Pip.Background": "transparent",
+    "Chat.CharacterInformation.Emerging.Pip.BackgroundFilled": "#C0729B",
+    "Chat.CharacterInformation.Emerging.Count.Font": "'JetBrains Mono', monospace",
+    "Chat.CharacterInformation.Emerging.Count.FontSize": "10px",
+    "Chat.CharacterInformation.Emerging.Count.Opacity": "0.7"
+  },
+  "Chat.CharacterInformation.Struck": {
+    "Chat.CharacterInformation.Struck.MarginTop": "3px",
+    "Chat.CharacterInformation.Struck.Font": "'JetBrains Mono', monospace",
+    "Chat.CharacterInformation.Struck.FontSize": "9px",
+    "Chat.CharacterInformation.Struck.LetterSpacing": "0.06em",
+    "Chat.CharacterInformation.Struck.Opacity": "0.95",
+    "Chat.CharacterInformation.Struck.Strength.Color": "#7B79AB",
+    "Chat.CharacterInformation.Struck.Vulnerability.Color": "#B06B6B"
+  },
+  "Chat.CharacterInformation.TraitSpecial": {
+    "Chat.CharacterInformation.TraitSpecial.BorderRadius": "0 4px 4px 0",
+    "Chat.CharacterInformation.TraitSpecial.PaddingRight": "8px",
+    "Chat.CharacterInformation.TraitSpecial.Strength.BorderLeft": "3px solid #7B79AB",
+    "Chat.CharacterInformation.TraitSpecial.Strength.Background": "#7B79AB1A",
+    "Chat.CharacterInformation.TraitSpecial.Vulnerability.BorderLeft": "3px solid #B06B6B",
+    "Chat.CharacterInformation.TraitSpecial.Vulnerability.Background": "#B06B6B1A"
+  },
+  "Chat.CharacterInformation.TraitExcess": {
+    "Chat.CharacterInformation.TraitExcess.BorderLeft": "2px dotted #B06B6B"
+  },
+  "Chat.CharacterInformation.EmergingKinds": {
+    "Chat.CharacterInformation.EmergingKinds.Strength.Item.BorderLeft": "2px dashed #7B79AB",
+    "Chat.CharacterInformation.EmergingKinds.Strength.Item.Special.BorderLeft": "3px dashed #7B79AB",
+    "Chat.CharacterInformation.EmergingKinds.Strength.Pip.Border": "1px solid #7B79AB",
+    "Chat.CharacterInformation.EmergingKinds.Strength.Pip.BackgroundFilled": "#7B79AB",
+    "Chat.CharacterInformation.EmergingKinds.Vulnerability.Item.BorderLeft": "2px dashed #B06B6B",
+    "Chat.CharacterInformation.EmergingKinds.Vulnerability.Item.Special.BorderLeft": "3px dashed #B06B6B",
+    "Chat.CharacterInformation.EmergingKinds.Vulnerability.Pip.Border": "1px solid #B06B6B",
+    "Chat.CharacterInformation.EmergingKinds.Vulnerability.Pip.BackgroundFilled": "#B06B6B"
+  },
   "Chat.CharacterInformation.Styling": {
     "Chat.CharacterInformation.Styling.Padding": "6px 4px 12px",
     "Chat.CharacterInformation.Styling.Head.Font": "Inter, sans-serif",

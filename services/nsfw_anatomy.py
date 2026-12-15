@@ -38,6 +38,8 @@ class Codebook:
     desc: dict[str, str] = field(default_factory=dict)
     trigger_rx: object | None = None
     window: int = 4
+    scene_rx: object | None = None
+    scene_window: int = 4
 
     def layer_of(self, tag: str) -> str | None:
         code = self.by_tag.get(tag)
@@ -61,6 +63,11 @@ class Codebook:
             if t and self.trigger_rx.search(str(t).lower().replace("ё", "е")):
                 return True
         return False
+
+    def opens_scene(self, text) -> bool:
+        if self.scene_rx is None or not text:
+            return False
+        return bool(self.scene_rx.search(str(text).lower().replace("ё", "е")))
 
 
 def _anatomy_dirs(project_root: Path, *, enabled_only: bool = True) -> list[Path]:
@@ -136,20 +143,27 @@ def _parse_codebook(path: Path) -> Codebook | None:
                for k, v in (data.get("anchors") or {}).items()
                if str(k).strip() in by_tag and str(v).strip() in by_tag}
     trig = data.get("triggers") or {}
-    stems = [str(x).strip().lower().replace("ё", "е")
-             for x in (trig.get("stems") or []) if str(x).strip()]
-    rx = None
-    if stems:
+
+    def _stems_rx(key: str):
+        stems = [str(x).strip().lower().replace("ё", "е")
+                 for x in (trig.get(key) or []) if str(x).strip()]
+        if not stems:
+            return None
         parts = [re.escape(st[:-1]) + r"\b" if st.endswith("$")
                  else re.escape(st) for st in stems]
-        rx = re.compile(r"\b(?:" + "|".join(parts) + ")")
-    try:
-        window = max(1, int(trig.get("window") or 4))
-    except Exception:
-        window = 4
+        return re.compile(r"\b(?:" + "|".join(parts) + ")")
+
+    def _turns(key: str) -> int:
+        try:
+            return max(1, int(trig.get(key) or 4))
+        except Exception:
+            return 4
+
     return Codebook(version=version, by_code=by_code, by_tag=by_tag,
                     order=order, base=base, anchors=anchors, desc=desc,
-                    trigger_rx=rx, window=window)
+                    trigger_rx=_stems_rx("stems"), window=_turns("window"),
+                    scene_rx=_stems_rx("scene_stems"),
+                    scene_window=_turns("scene_window"))
 
 
 def decode(code: str, book: Codebook | None, *,

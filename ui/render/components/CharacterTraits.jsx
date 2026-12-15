@@ -5,8 +5,53 @@ import { api } from '../../lib/api'
 const KIND_RU = { strength: 'сильная сторона', vulnerability: 'уязвимость', quirk: 'причуда' }
 
 function kindLabel(t) {
-  if (t.kind === 'quirk' && t.special) return 'особая причуда'
-  return KIND_RU[t.kind] || t.kind
+  if (t.excess) return 'перегиб оси'
+  const base = KIND_RU[t.kind] || t.kind
+  return t.special ? `особая ${base}` : base
+}
+
+const HOOK_LABEL = { quirk: 'что попробовать', strength: 'как опереться', vulnerability: 'что помогает' }
+
+function TraitHook({ text, kind }) {
+  if (!text) return null
+  return (
+    <div className="character-trait-hook">
+      <span className="character-trait-hook-label">{HOOK_LABEL[kind] || HOOK_LABEL.quirk}</span>
+      {text}
+    </div>
+  )
+}
+
+function TraitStruck({ trait }) {
+  const hit = trait.struck
+  if (!hit) return null
+  const word = trait.kind === 'strength' ? 'в ударе' : 'задета'
+  const help = trait.kind === 'strength'
+    ? 'Сильной стороне недавно дали проявиться, и сейчас она заметнее обычного.'
+    : 'Уязвимость недавно задели, и сейчас она острее обычного. Острота сойдёт сама — или сразу, если сделать то, что помогает.'
+      + (trait.innate ? ' Сама уязвимость врождённая и никуда не уходит.' : '')
+  return (
+    <div className="character-trait-struck" title={hit.source ? `${help}\nЧто случилось: ${hit.source}` : help}>
+      {word}
+    </div>
+  )
+}
+
+const CHARGE_HELP = {
+  quirk: 'Запас — в разговорах. Разговор, где причуда была в ходу, восполняет его; любой другой убавляет на один.',
+  strength: 'Запас — в разговорах. Разговор, где на сильную сторону опёрлись, восполняет его; любой другой убавляет на один.',
+  vulnerability: 'Запас — в разговорах. Его восполняет разговор, где уязвимость снова задели; спокойный убавляет на один, а помощь — на три.',
+}
+
+function acquiredNote(t) {
+  const parts = []
+  const date = t.activated_at ? fmtDate(t.activated_at) : ''
+  if (date) parts.push(date)
+  if (t.grew_from) parts.push(`выросла из «${t.grew_from}»`)
+  if (typeof t.charge === 'number' && typeof t.charge_max === 'number') {
+    parts.push(`запас ${t.charge} из ${t.charge_max}${t.weak ? ' — слабеет' : ''}`)
+  }
+  return parts.join(' · ')
 }
 
 function fmtDate(sec) {
@@ -38,6 +83,7 @@ export default function CharacterTraits({ section }) {
   if (!section.unlocked) return <EntriesLock section={section} />
   const axes = section.axes || []
   const traits = section.traits || []
+  const emerging = section.emerging || []
   const toggleGoal = async (ax, dir) => {
     const cur = goals[ax.key] || 0
     const want = cur === dir ? 0 : dir
@@ -95,22 +141,70 @@ export default function CharacterTraits({ section }) {
       )}
       <div className="character-traits-title">Свойства</div>
       {traits.length === 0 ? (
-        <div className="character-entries-empty">Сейчас активных свойств нет — они проявляются по событиям сессий.</div>
+        <div className="character-entries-empty">Свойств пока нет.</div>
       ) : (
         <div className="character-trait-list">
           {traits.map((t) => (
-            <div className={`character-trait is-${t.kind || 'vulnerability'}${t.special ? ' is-special' : ''}`} key={t.id}>
+            <div className={`character-trait is-${t.kind || 'vulnerability'}${t.special ? ' is-special' : ''}${t.excess ? ' is-excess' : ''}`} key={t.id}>
               <div className="character-entry-meta">
                 <span className="character-trait-kind">{kindLabel(t)}</span>
-                {t.innate
-                  ? <span className="character-entry-date character-trait-innate">врождённая</span>
-                  : (t.activated_at ? <span className="character-entry-date">{fmtDate(t.activated_at)}</span> : null)}
+                {t.excess
+                  ? <span className="character-entry-date"
+                      title="Действует сам, пока ось на краю. Уйдёт, когда ось отойдёт от края.">пока ось на краю</span>
+                  : (t.innate
+                    ? <span className="character-entry-date character-trait-innate">врождённая</span>
+                    : (acquiredNote(t)
+                      ? <span className="character-entry-date"
+                          title={typeof t.charge === 'number'
+                            ? (CHARGE_HELP[t.kind] || CHARGE_HELP.quirk)
+                            : undefined}>{acquiredNote(t)}</span>
+                      : null))}
               </div>
               <div className="character-entry-text">{t.text || t.id}</div>
+              <TraitStruck trait={t} />
               {t.description ? <div className="character-trait-source">{t.description}</div> : null}
+              <TraitHook text={t.hook} kind={t.kind} />
             </div>
           ))}
         </div>
+      )}
+      {emerging.length === 0 ? null : (
+        <>
+          <div className="character-traits-title">Проклёвывается</div>
+          <div className="character-emerging-note">
+            За разговор — не больше одной отметки на вид; без подкрепления отметки гаснут. Собраны
+            все — свойство приходит, если есть место, иначе ждёт, пока носимое ослабеет.
+          </div>
+          <div className="character-emerging-list">
+            {emerging.map((e) => {
+              const need = Math.max(1, Number(e.need) || 1)
+              const marks = Math.max(0, Math.min(need, Number(e.marks) || 0))
+              return (
+                <div className={`character-emerging is-${e.kind || 'quirk'}${e.special ? ' is-special' : ''}`} key={e.id}>
+                  <div className="character-entry-meta">
+                    <span className="character-trait-kind">{kindLabel({ kind: e.kind || 'quirk', special: e.special })}</span>
+                  </div>
+                  <div className="character-emerging-head">
+                    <span className="character-emerging-text">{e.text || e.id}</span>
+                    <span className="character-emerging-progress" role="img"
+                      aria-label={e.ready ? 'отметки собраны, ждёт места' : `отметок ${marks} из ${need}`}
+                      title={e.ready
+                        ? 'Отметки собраны. Место освободится, когда приобретённое свойство того же вида уйдёт или ослабеет.'
+                        : `отметок ${marks} из ${need}`}>
+                      <span className="character-emerging-pips">
+                        {Array.from({ length: need }, (_, i) => (
+                          <span className={`character-emerging-pip${i < marks ? ' is-filled' : ''}`} key={i} />
+                        ))}
+                      </span>
+                      <span className="character-emerging-count">{e.ready ? 'ждёт места' : `${marks}/${need}`}</span>
+                    </span>
+                  </div>
+                  <TraitHook text={e.hook} kind={e.kind || 'quirk'} />
+                </div>
+              )
+            })}
+          </div>
+        </>
       )}
     </div>
   )

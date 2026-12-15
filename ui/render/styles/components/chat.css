@@ -1117,6 +1117,39 @@ letter-spacing: 0.02em;
   color: var(--chat-system-notification-shape-color);
 }
 .chat-reminder-ack-button:disabled { cursor: default; opacity: 0.55; }
+.chat-permission-actions {
+  position: absolute;
+  bottom: var(--chat-reminder-ack-bottom);
+  left: var(--chat-reminder-ack-left);
+  display: flex;
+  gap: 8px;
+}
+.chat-permission-actions .chat-reminder-ack-button { position: static; }
+.chat-room-card-actions { gap: 4px; }
+.chat-room-plate {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: 4px 10px;
+}
+.chat-room-plate-actions { display: inline-flex; gap: 10px; }
+.chat-room-plate-button {
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font: inherit;
+  letter-spacing: inherit;
+  color: var(--chat-messages-system-font-color);
+  text-decoration: underline;
+}
+.chat-room-plate-button:disabled { cursor: default; opacity: 0.55; text-decoration: none; }
+.chat-permission-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .chat-controls-gacha {
   position: absolute;
@@ -2240,6 +2273,9 @@ letter-spacing: 0.02em;
 }
 .chat-message-image--inline {
   border-radius: var(--chat-media-inline-image-border-radius);
+}
+.chat-message-image--zoomable {
+  cursor: zoom-in;
 }
 .chat-message-image--captioned {
   margin-bottom: 6px;

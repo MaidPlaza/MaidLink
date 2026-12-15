@@ -78,7 +78,9 @@ _PARTIAL_TAGS = frozenset({"topless female", "topless male", "bottomless", "brea
                            "nipples", "breast slip", "no bra", "pussy", "no panties"})
 _UNDERWEAR_TAGS = frozenset({"bra peek", "panty peek", "pantyshot", "upskirt", "bra", "panties",
                              "lingerie", "thong", "underwear", "underwear only",
-                             "see-through clothes"})
+                             "see-through clothes",
+                             "male underwear", "male underwear peek", "boxers",
+                             "briefs", "boxer briefs", "jockstrap"})
 _TEASE_TAGS = frozenset({"single bare shoulder", "bare shoulders", "strap slip", "off shoulder",
                          "open collar", "partially unbuttoned", "open clothes", "skirt lift",
                          "dress lift", "cleavage", "midriff", "underboob", "sideboob"})

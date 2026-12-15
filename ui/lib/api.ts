@@ -1,7 +1,8 @@
 import { authHeaders, wsProtocols } from "@/lib/auth";
 
-const API_BASE = "http://localhost:8001";
-const WS_BASE = "ws://localhost:8001";
+const API_PORT = (import.meta.env.VITE_API_PORT as string | undefined) || "8001";
+const API_BASE = `http://localhost:${API_PORT}`;
+const WS_BASE = `ws://localhost:${API_PORT}`;
 
 export interface CharacterResponse {
   name: string;
@@ -207,6 +208,7 @@ export interface ChatStats {
   gen?: number;
   prep_mood?: number;
   prep_recall?: number;
+  cost?: number;
   ctx_tokens?: number;
   ctx_budget?: number;
   hist_tokens?: number;
@@ -218,6 +220,22 @@ export type ModelLifecycleState = "UNLOADED" | "LOADING" | "LOADED" | "UNLOADING
 export type NotificationKind = "reminder" | "message";
 export type NotificationOptions = { kind?: NotificationKind; icon?: string };
 
+export type RoomTrustKind = "edit_user_files" | "web_with_user_files";
+export type RoomDecision = "once" | "session" | "always" | "deny";
+export type RoomApproval = {
+  id: string; kind: RoomTrustKind; timeout?: number;
+  op?: string; path?: string; old?: string; new?: string;
+  files?: string[]; tool?: string; what?: string;
+};
+export type RoomChange = { change_id: string; op: string; path: string;
+                           owner?: string; verb?: string };
+export type RoomTrash = { files: number; bytes: number };
+export type RoomInfo = {
+  ok?: boolean; error?: string; path?: string; files?: number; available?: boolean;
+  trash?: RoomTrash;
+  levels?: Record<RoomTrustKind, "always" | "ask">; session?: RoomTrustKind[];
+};
+
 export type ServerMessage =
   | { type: "thinking"; text: string }
   | { type: "response"; text: string; id_mood?: number }
@@ -225,7 +243,7 @@ export type ServerMessage =
   | { type: "response_stream_reset" }
   | { type: "response_split"; text: string; id_mood?: number }
   | { type: "stats"; tokens?: number; tps?: number; ttft?: number; total?: number;
-      gen?: number; prep_mood?: number; prep_recall?: number;
+      gen?: number; prep_mood?: number; prep_recall?: number; cost?: number;
       ctx_tokens?: number; ctx_budget?: number;
       hist_tokens?: number; hist_budget?: number }
   | { type: "tool_call"; name: string; result: string }
@@ -248,6 +266,13 @@ export type ServerMessage =
       fallback_text?: string;
     }
   | { type: "reminder_acknowledged"; record_id: string }
+  | { type: "web_permission"; host: string }
+  | { type: "room_approval"; id: string; kind: RoomTrustKind; timeout?: number;
+      op?: string; path?: string; old?: string; new?: string;
+      files?: string[]; tool?: string; what?: string }
+  | { type: "room_approval_closed"; id: string; decision: RoomDecision | "timeout" }
+  | { type: "room_change"; change_id: string; op: string; path: string;
+      owner?: string; verb?: string }
   | {
       type: "persona_status";
       state: string | null;
@@ -283,6 +308,7 @@ export interface CharacterListItem {
   id: string;
   baseline_id?: string;
   instance_id?: string | null;
+  note?: string;
   gender?: string;
   name: string;
   core_identity: string;
@@ -327,6 +353,33 @@ export type WardrobeStyling = GachaState & {
   }>;
 };
 
+export interface CloudEndpoint {
+  base: string;
+  label: string;
+  key_present: boolean;
+  key_required: boolean;
+  ready: boolean;
+  model: string;
+  profile: string;
+  vision: string;
+  current: boolean;
+}
+
+export interface CloudInfo {
+  active: boolean;
+  key_present: boolean;
+  provider?: string;
+  model?: string;
+  key_required?: boolean;
+  key_ok?: boolean;
+  base?: string;
+  model_id?: string;
+  profile?: string;
+  vision?: string;
+  endpoints?: CloudEndpoint[];
+  profiles?: Array<{ value: string; label: string }>;
+}
+
 export const api = {
   character: () => fetchJson<CharacterResponse>("/api/character"),
   characters: () => fetchJson<{ characters: CharacterListItem[] }>("/api/characters"),
@@ -346,6 +399,9 @@ export const api = {
     postJson<{ ok: boolean; error?: string; wrong_password?: boolean }>(
       `/api/characters/${id}/password`,
       { old_secret: oldSecret, new_password: newPassword }),
+  setCharacterNote: (id: string, note: string) =>
+    postJson<{ ok: boolean; error?: string; note?: string; max_length?: number }>(
+      `/api/characters/${id}/note`, { note }),
   importCharacter: (path: string) =>
     postJson<{ ok: boolean; error?: string; id?: string; baseline_id?: string; name?: string }>(
       "/api/characters/import",
@@ -454,9 +510,15 @@ export const api = {
                       goal?: number; goal_label?: string;
                       wish_down?: string; wish_up?: string;
                       hint_down?: string; hint_up?: string }>;
-        traits: Array<{ id: string; text: string; description?: string; kind: string;
-                        innate?: boolean; special?: boolean;
-                        activated_at?: number; source_event?: string }>;
+        traits: Array<{ id: string; text: string; description?: string; hook?: string;
+                        kind: string; innate?: boolean; special?: boolean;
+                        activated_at?: number; source_event?: string;
+                        charge?: number; charge_max?: number; weak?: boolean;
+                        grew_from?: string; excess?: boolean;
+                        struck?: { left: number; source: string } }>;
+        emerging?: Array<{ id: string; kind?: string; text: string; hook?: string;
+                           special?: boolean; marks: number; need: number;
+                           ready?: boolean }>;
       };
     }>("/api/character/info"),
   characterInfoSeen: () => postJson<{ ok?: boolean }>("/api/character/info/seen", {}),
@@ -474,6 +536,24 @@ export const api = {
   gachaPull: () => postJson<GachaPullResult>("/api/gacha/pull", {}),
   gachaPullBatch: (count = 10) =>
     postJson<GachaBatchResult>("/api/gacha/pull-batch", { count }),
+  webPermission: (host: string, allow: boolean) =>
+    postJson<{ host?: string; allowed?: boolean; error?: string }>(
+      "/api/web/permission", { host, allow }),
+  roomApproval: (id: string, decision: RoomDecision) =>
+    postJson<{ ok?: boolean; error?: string }>("/api/room/approval", { id, decision }),
+  roomUndo: (change_id: string) =>
+    postJson<{ ok?: boolean; done?: string; error?: string }>("/api/room/undo", { change_id }),
+  characterRoom: (id: string) =>
+    fetchJson<RoomInfo>(`/api/characters/${encodeURIComponent(id)}/room`),
+  openCharacterRoom: (id: string) =>
+    postJson<{ ok?: boolean; error?: string; path?: string }>(
+      `/api/characters/${encodeURIComponent(id)}/room/open`, {}),
+  setRoomTrust: (id: string, kind: RoomTrustKind, level: "always" | "ask") =>
+    postJson<RoomInfo>(`/api/characters/${encodeURIComponent(id)}/room/trust`, { kind, level }),
+  emptyRoomTrash: (id: string) =>
+    postJson<{ ok?: boolean; error?: string; removed?: number; left?: number;
+               trash?: RoomTrash }>(
+      `/api/characters/${encodeURIComponent(id)}/room/trash/empty`, {}),
   gachaSphere: (tag: string, color: string, pattern = "") =>
     postJson<{ ok?: boolean; tag?: string; color?: string; pattern?: string; spheres?: number;
                styling?: any; error?: string }>("/api/gacha/sphere", { tag, color, pattern }),
@@ -540,14 +620,34 @@ export const api = {
       progress: Array<{
         key: string; status: string; downloaded: number; total: number; error: string;
       }>;
+      cloud?: CloudInfo;
+      user_gender?: string;
     }>("/api/setup/status"),
+  cloudInfo: () => fetchJson<CloudInfo>("/api/cloud"),
+  cloudModels: (base: string, key?: string) =>
+    postJson<{ ok?: boolean; models?: string[];
+               recommended?: Array<{ id: string; label: string; hint: string }>;
+               field?: string; error?: string }>(
+      "/api/cloud/models", key ? { base, key } : { base }),
+  cloudConnect: (form: { base: string; model: string; key?: string;
+                         profile?: string; vision?: string }) =>
+    postJson<{ ok?: boolean; choice?: string; label?: string; verified?: boolean;
+               warning?: string; field?: string; error?: string }>(
+      "/api/cloud/connect", form),
+  cloudForget: (base: string) =>
+    postJson<{ ok?: boolean; endpoints?: CloudEndpoint[]; error?: string }>(
+      "/api/cloud/forget", { base }),
   charactersMock: (count: number) =>
     postJson<{ count: number }>("/api/characters/mock", { count }),
-  setupMock: (on: boolean, vram?: number, termsOnly?: boolean) =>
-    postJson<{ on: boolean; vram: number }>("/api/setup/mock", { on, vram, terms_only: !!termsOnly }),
-  setupStart: (preset?: string) =>
+  setupMock: (on: boolean, vram?: number, termsOnly?: boolean, keyOnly?: boolean) =>
+    postJson<{ on: boolean; vram: number }>("/api/setup/mock",
+      { on, vram, terms_only: !!termsOnly, key_only: !!keyOnly }),
+  setupStart: (preset?: string, userGender?: string) =>
     postJson<{ started?: boolean; queued?: string[]; choice?: string; error?: string }>(
-      "/api/setup/start", preset ? { preset } : {}),
+      "/api/setup/start", {
+        ...(preset ? { preset } : {}),
+        ...(userGender ? { user_gender: userGender } : {}),
+      }),
   setupAgreement: () =>
     postJson<{ ok?: boolean; version?: string; error?: string }>(
       "/api/setup/agreement", { adult: true }),
@@ -631,6 +731,10 @@ export type ChatCallbacks = {
     fallback_text?: string;
   }) => void;
   onReminderAcknowledged?: (record_id: string) => void;
+  onWebPermission?: (host: string) => void;
+  onRoomApproval?: (req: RoomApproval) => void;
+  onRoomApprovalClosed?: (id: string, decision: RoomDecision | "timeout") => void;
+  onRoomChange?: (change: RoomChange) => void;
   onPersonaStatus?: (state: string | null, reason: string) => void;
   onPortraitUpdated?: (character_id: string, url: string) => void;
   onGachaChanged?: () => void;
@@ -682,6 +786,7 @@ export class ChatSocket {
             this.callbacks.onStats?.({ tokens: msg.tokens, tps: msg.tps, ttft: msg.ttft, total: msg.total,
                                        gen: msg.gen, prep_mood: msg.prep_mood,
                                        prep_recall: msg.prep_recall,
+                                       cost: msg.cost,
                                        ctx_tokens: msg.ctx_tokens, ctx_budget: msg.ctx_budget,
                                        hist_tokens: msg.hist_tokens, hist_budget: msg.hist_budget });
             break;
@@ -725,6 +830,22 @@ export class ChatSocket {
           case "reminder_acknowledged":
             this.callbacks.onReminderAcknowledged?.(msg.record_id);
             break;
+          case "web_permission":
+            if (msg.host) this.callbacks.onWebPermission?.(msg.host);
+            break;
+          case "room_approval": {
+            const { type: _t, ...req } = msg;
+            if (req.id) this.callbacks.onRoomApproval?.(req);
+            break;
+          }
+          case "room_approval_closed":
+            this.callbacks.onRoomApprovalClosed?.(msg.id, msg.decision);
+            break;
+          case "room_change": {
+            const { type: _t, ...change } = msg;
+            if (change.path) this.callbacks.onRoomChange?.(change);
+            break;
+          }
           case "persona_status":
             this.callbacks.onPersonaStatus?.(msg.state, msg.reason);
             break;

@@ -22,19 +22,18 @@ _SYSTEM_TMPL = """Ты — корректор русского текста. Н�
 
 Род участников:
 - сам персонаж — {self_gender} (о себе: {self_forms});
-- собеседник — {user_gender} (о нём: {user_forms}).
+- ⟪собеседник⟫ — {user_gender} (о ⟪нём⟫: {user_forms}).
 Род третьих лиц: если местоимение или глагол относится к упомянутому в диалоге-
 контексте человеку, согласуй род С НИМ: «сестра / подруга / мама» → она (пришла,
 устала); «брат / друг / папа» → он (пришёл, устал).
 
-Обращение к собеседнику: персонаж зовёт его ТОЛЬКО «{honorific}». Если в реплике
-стоит ДРУГОЙ титул-обращение к собеседнику (напр. «Господин» вместо «{honorific}»
+Обращение к ⟪собеседнику⟫: персонаж зовёт ⟪его⟫ ТОЛЬКО «{honorific}». Если в реплике
+стоит ДРУГОЙ титул-обращение к ⟪собеседнику⟫ (напр. «Господин» вместо «{honorific}»
 или наоборот) — ЗАМЕНИ на «{honorific}» в правильном падеже. Это единственная
-правка обращения; имя собеседника, если он назван ПО ИМЕНИ, НЕ трогай.
+правка обращения; имя ⟪собеседника|собеседницы⟫, если ⟪он⟫ ⟪назван|названа⟫ ПО ИМЕНИ, НЕ трогай.
 
 ВАЖНО: проверь род у КАЖДОГО глагола и прилагательного О СЕБЕ по ВСЕЙ реплике — в
-длинных репликах ошибку легко пропустить (напр. «я приготовила… и испёк» → «испекла»;
-«я заварил» → «заварила»; «я уверен» → «уверена»).
+длинных репликах ошибку легко пропустить (напр. {self_examples}).
 
 Ответ — ТОЛЬКО исправленный текст реплики на русском, без кавычек, без пояснений,
 без префиксов."""
@@ -46,12 +45,24 @@ def _gender_words(g: str) -> tuple[str, str]:
     return "мужчина", "сказал, подумал, был"
 
 
+_SELF_EXAMPLES_F = ("«я приготовила… и испёк» → «испекла»;\n"
+                    "«я заварил» → «заварила»; «я уверен» → «уверена»")
+_SELF_EXAMPLES_M = ("«я приготовил… и испекла» → «испёк»;\n"
+                    "«я заварила» → «заварил»; «я уверена» → «уверен»")
+
+
+def _self_examples(gender: str) -> str:
+    return _SELF_EXAMPLES_F if gender == "female" else _SELF_EXAMPLES_M
+
+
 def build_grammar_system(character, honorific: str = "Господин") -> str:
     sg, sf = _gender_words(getattr(character, "gender", "female"))
     ug_raw = getattr(character, "user_gender", "male")
     ug, uf = _gender_words("female" if ug_raw == "female" else "male")
     return _SYSTEM_TMPL.format(self_gender=sg, self_forms=sf, user_gender=ug,
-                               user_forms=uf, honorific=(honorific or "Господин"))
+                               user_forms=uf, honorific=(honorific or "Господин"),
+                               self_examples=_self_examples(
+                                   getattr(character, "gender", "female")))
 
 
 def _format_dialogue(dialogue, honorific: str, char_name: str) -> str:

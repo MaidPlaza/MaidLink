@@ -7,7 +7,7 @@ def handle_search_document(args: dict, ctx: ToolContext) -> str:
     att = getattr(ctx, "document", None)
     if att is None:
         return ("Сейчас к разговору не приложен ни один документ. Попроси "
-                "Господина перетащить файл (.txt/.md/.pdf) в чат.")
+                "⟪Господина|Госпожу⟫ перетащить файл (.txt/.md/.pdf/.docx) в чат.")
     query = str(args.get("query") or "").strip()
     if not query:
         return "Скажи, что искать в документе (query)."
@@ -25,7 +25,7 @@ def handle_search_document(args: dict, ctx: ToolContext) -> str:
             emb = []
     hits = search_chunks(att, query=query, query_embedding=emb)
     if not hits:
-        return (f"В «{att.name}» ничего похожего на «{query}» не нашла — "
+        return (f"В «{att.name}» ничего похожего на «{query}» не ⟨нашла⟩ — "
                 f"попробуй другие слова.")
     joined = "\n---\n".join(h[:2000] for h in hits)
     return f"Из «{att.name}» по запросу «{query}»:\n{joined}"
@@ -53,8 +53,8 @@ SEARCH_DOCUMENT_TOOL = Tool(
     summary=("search_document(query) — найти место в приложенном документе "
              "(объёмные не влезают в контекст целиком)"),
     help=(
-        "search_document(query) — поиск по документу, который Господин "
-        "перетащил в чат.\n\n"
+        "search_document(query) — поиск по документу, который ⟪Господин⟫ "
+        "⟪перетащил⟫ в чат.\n\n"
         "Мелкие документы целиком лежат в <документ> — инструмент нужен для "
         "ОБЪЁМНЫХ (в контексте только начало). Релевантные куски и так "
         "подкладываются в <из_документа> под реплику — инструментом ищи, "

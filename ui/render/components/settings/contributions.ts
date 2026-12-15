@@ -56,6 +56,14 @@ registerSettings([
 ]);
 
 registerSettings([
+  { id: "user.gender", section: "Обращение ко мне", label: "У новых персонажей", type: "select", default: "male", persist: "backend", sectionOrder: 2.5,
+    options: [
+      { value: "male", label: "Как к мужчине" },
+      { value: "female", label: "Как к женщине" },
+    ] },
+]);
+
+registerSettings([
   { id: "drawing.style", section: "Рисование", label: "Модуль рисования", type: "custom", component: DrawingSettings, sectionOrder: 1 },
 ]);
 

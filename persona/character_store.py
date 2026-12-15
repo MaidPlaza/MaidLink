@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import tempfile
 import zipfile
 from pathlib import Path
 
@@ -9,10 +8,15 @@ from persona import crypto
 from persona.character import CURRENT_GENERATION, Character, registry_number
 from persona.evolution import CharacterIdentity
 from persona.maid_archive import (
-    CHARACTER_EXTS, FEATURE_MEMORY_ENCRYPTION, MaidArchive, MaidArchiveError,
+    CHARACTER_EXTS, FEATURE_MEMORY_ENCRYPTION, FormatVersionTooNewError,
+    MaidArchive, MaidArchiveError, UnsupportedFeatureError,
     UI_LIST_AVATAR_ENTRY, UI_THEME_DARK_ENTRY, UI_THEME_ENTRY,
     character_ext, find_character_file, iter_character_files,
 )
+
+
+OLD_CARD_ERROR = ("этот персонаж сделан для прежней версии MaidLink — скачайте "
+                  "обновлённую карточку или обновите файл тренером персонажа")
 
 
 class CharacterNotFoundError(KeyError):
@@ -40,6 +44,7 @@ class CharacterStore:
             Path(runtime_cache_dir) if runtime_cache_dir else None
         )
         self.app_version = app_version
+        self.default_user_gender = lambda: "male"
 
         self._archives: dict[str, MaidArchive] = {}
         self._showcase: dict[Path, tuple[tuple[int, int], dict]] = {}
@@ -100,6 +105,56 @@ class CharacterStore:
                 ids.add(iid)
         return ids
 
+    USER_GENDER_KEY = "user_gender"
+
+    def _stamp_user_gender(self, archive: MaidArchive, *, force: bool = False) -> bool:
+        from persona.gender import normalize_user_gender
+        if not force and archive.manifest.get(self.USER_GENDER_KEY):
+            return False
+        try:
+            value = normalize_user_gender(self.default_user_gender())
+        except Exception:
+            value = "male"
+        if archive.manifest.get(self.USER_GENDER_KEY) == value:
+            return False
+        archive.manifest[self.USER_GENDER_KEY] = value
+        if value == "female":
+            self._restart_identity_if_untouched(archive)
+        return True
+
+    def _restart_identity_if_untouched(self, archive: MaidArchive) -> bool:
+        try:
+            if self._archive_is_protected(archive):
+                return False
+            if not (archive.has_entry("identity.json")
+                    and archive.has_entry("baseline.yaml")):
+                return False
+            raw = archive.read_json("identity.json")
+            if not isinstance(raw, dict):
+                return False
+            if archive.has_entry("memory.jsonl") and archive.read_jsonl("memory.jsonl"):
+                return False
+            if any(raw.get(k) for k in ("event_log", "thoughts", "master_summary",
+                                        "last_session_summary",
+                                        "accumulated_importance")):
+                return False
+            character = self._character_from_archive(archive)
+            identity = CharacterIdentity(":memory:")
+            identity.bootstrap_from_character(character)
+            archive.write_json("identity.json", identity._serialize())
+            return True
+        except Exception as e:
+            print(f"[store] стартовая личность не пересобрана: {e}")
+            return False
+
+    @classmethod
+    def user_gender_in(cls, archive: MaidArchive, design: dict | None = None) -> str:
+        from persona.gender import normalize_user_gender
+        mark = archive.manifest.get(cls.USER_GENDER_KEY)
+        if mark:
+            return normalize_user_gender(mark)
+        return normalize_user_gender((design or {}).get("user_gender"))
+
     def _ensure_instance_id(self, archive: MaidArchive, maid_path: Path) -> str:
         current = str(archive.manifest.get("instance_id") or "").strip()
         taken = self._known_instance_ids(exclude=maid_path)
@@ -107,10 +162,46 @@ class CharacterStore:
             return current
         iid = self._new_instance_id(taken)
         archive.manifest["instance_id"] = iid
+        if not current:
+            self._stamp_user_gender(archive)
         archive.save()
         dup = f" (дубликат {current} другого сейва)" if current else ""
         print(f"[store] {maid_path.stem}: выдан instance_id {iid}{dup}")
         return iid
+
+    NOTE_KEY = "instance_note"
+    NOTE_MAX_LEN = 16
+
+    @classmethod
+    def clean_note(cls, note) -> str:
+        text = "".join(ch if ch.isprintable() else " " for ch in str(note or ""))
+        return " ".join(text.split())[:cls.NOTE_MAX_LEN].rstrip()
+
+    def set_note(self, character_id: str, note) -> str:
+        maid_path = find_character_file(self.characters_dir, character_id)
+        if maid_path is None:
+            raise CharacterNotFoundError(
+                f"{character_id}: не найден в {self.characters_dir}")
+        text = self.clean_note(note)
+
+        def _apply(archive: MaidArchive) -> bool:
+            if (archive.manifest.get(self.NOTE_KEY) or "") == text:
+                return False
+            if text:
+                archive.manifest[self.NOTE_KEY] = text
+            else:
+                archive.manifest.pop(self.NOTE_KEY, None)
+            return True
+
+        archive = self._archives.get(character_id)
+        if archive is not None:
+            if _apply(archive):
+                self.save(character_id, with_identity=False)
+            return text
+        with MaidArchive.open(maid_path) as a:
+            if _apply(a):
+                a.save(app_version=self.app_version)
+        return text
 
     @staticmethod
     def _expected_stem(baseline_id: str, passport: str) -> str:
@@ -211,6 +302,17 @@ class CharacterStore:
     def _showcase_row(self, a: MaidArchive, path: Path) -> dict:
         baseline = a.read_yaml("baseline.yaml") if a.has_entry("baseline.yaml") else {}
         baseline = baseline or {}
+        from persona.gender import normalize_user_gender, user_forms_deep
+        if (not a.manifest.get(self.USER_GENDER_KEY)
+                and not str(a.manifest.get("instance_id") or "").strip()):
+            try:
+                user_gender = normalize_user_gender(self.default_user_gender())
+            except Exception:
+                user_gender = "male"
+        else:
+            user_gender = self.user_gender_in(a, baseline)
+        baseline = user_forms_deep(baseline, user_gender,
+                                   baseline.get("gender", "female"))
         try:
             idj = a.read_json("identity.json") if a.has_entry("identity.json") else {}
         except (KeyError, ValueError):
@@ -230,6 +332,7 @@ class CharacterStore:
             "id": path.stem,
             "baseline_id": a.manifest["character_id"],
             "instance_id": (str(a.manifest.get("instance_id") or "").strip() or None),
+            "note": self.clean_note(a.manifest.get(self.NOTE_KEY)),
             "name": baseline.get("name", a.manifest["character_id"]),
             "gender": a.manifest.get("character_gender", "female"),
             "subtitle": baseline.get("subtitle", ""),
@@ -406,10 +509,19 @@ class CharacterStore:
                 src_passport = str(a.manifest.get("instance_id") or "").strip()
                 gender = str(a.manifest.get("character_gender") or "").strip()
                 name = (a.read_yaml("baseline.yaml") or {}).get("name", baseline_id)
+                from persona.gender import archive_knows_user_forms
+                current = archive_knows_user_forms(a)
+        except (UnsupportedFeatureError, FormatVersionTooNewError) as e:
+            print(f"[store] import {src.name}: {type(e).__name__}: {e}")
+            return {"ok": False, "error": "этот персонаж сделан для более новой "
+                                          "версии MaidLink — обновите приложение"}
         except MaidArchiveError as e:
             return {"ok": False, "error": f"не похоже на файл персонажа: {e}"}
         if not baseline_id:
             return {"ok": False, "error": "в архиве нет character_id"}
+        if not current:
+            print(f"[store] import {src.name}: файл прежней версии, без разметки рода")
+            return {"ok": False, "error": OLD_CARD_ERROR}
 
         self.characters_dir.mkdir(parents=True, exist_ok=True)
         taken = self._known_instance_ids()
@@ -425,8 +537,13 @@ class CharacterStore:
         shutil.copy2(src, dst)
         try:
             with MaidArchive.open(dst) as a:
+                changed = False
                 if str(a.manifest.get("instance_id") or "").strip() != passport:
                     a.manifest["instance_id"] = passport
+                    changed = True
+                if not src_passport and self._stamp_user_gender(a):
+                    changed = True
+                if changed:
                     a.save()
         except MaidArchiveError as e:
             print(f"[store] import {instance_id}: паспорт не вписан: {e}")
@@ -546,19 +663,10 @@ class CharacterStore:
         }
 
     def _character_from_archive(self, archive: MaidArchive) -> Character:
-        baseline_text = archive.read_text("baseline.yaml")
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".yaml", delete=False, encoding="utf-8"
-        ) as f:
-            f.write(baseline_text)
-            tmp_path = f.name
-        try:
-            return Character.from_yaml(tmp_path)
-        finally:
-            try:
-                Path(tmp_path).unlink()
-            except OSError:
-                pass
+        import yaml
+        design = yaml.safe_load(archive.read_text("baseline.yaml"))
+        return Character.from_dict(
+            design, user_gender=self.user_gender_in(archive, design))
 
     def _identity_from_archive(
         self, archive: MaidArchive, character: Character,
@@ -743,6 +851,7 @@ class CharacterStore:
         shutil.copy2(src, dst)
         with MaidArchive.open(dst) as a:
             a.manifest["is_pristine"] = False
+            self._stamp_user_gender(a, force=True)
             a.manifest["applied_migrations"].append({
                 "from": 1,
                 "to": 1,
@@ -769,6 +878,7 @@ class CharacterStore:
         print(f"[store] backup runtime → .backups/{backup.name}")
 
         with MaidArchive.open(maid_path) as a:
+            self._stamp_user_gender(a, force=True)
             character = self._character_from_archive(a)
             identity = CharacterIdentity(":memory:")
             identity.bootstrap_from_character(character)

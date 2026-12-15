@@ -196,6 +196,9 @@ class ModelLifecycle:
             return
         if self._idle_since is None:
             return
+        _is_remote = getattr(self._llama_mgr, "is_remote", None)
+        if _is_remote is not None and _is_remote() is True:
+            return
 
         app_state = self._mirror.get_current()
         timeout = self._idle_timeout_for_state(app_state)

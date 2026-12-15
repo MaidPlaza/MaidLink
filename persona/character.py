@@ -1,3 +1,4 @@
+import copy
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -153,12 +154,24 @@ class ConditionalVulnerability:
     mood: list[str] = field(default_factory=list)
     ttl_days: float = 0.0
     universal: bool = False
+    hook: str = ""
+    manner: str = ""
+    struck: str = ""
+    state: str = ""
+    special: bool = False
+    evolves: str = ""
+    requires_any: list[str] = field(default_factory=list)
+    requires_all: list[str] = field(default_factory=list)
+    gain_signals: list[str] = field(default_factory=list)
+    need: int = 3
+    chance: float = 0.4
 
 
 @dataclass
 class ConditionalVulnerabilities:
     opt_in: list[str] = field(default_factory=list)
     custom: list[ConditionalVulnerability] = field(default_factory=list)
+    innate: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -171,12 +184,25 @@ class ConditionalStrength:
     effect: str = ""
     mood: list[str] = field(default_factory=list)
     ttl_days: float = 0.0
+    universal: bool = False
+    hook: str = ""
+    manner: str = ""
+    struck: str = ""
+    state: str = ""
+    special: bool = False
+    evolves: str = ""
+    requires_any: list[str] = field(default_factory=list)
+    requires_all: list[str] = field(default_factory=list)
+    gain_signals: list[str] = field(default_factory=list)
+    need: int = 3
+    chance: float = 0.4
 
 
 @dataclass
 class ConditionalStrengths:
     opt_in: list[str] = field(default_factory=list)
     custom: list[ConditionalStrength] = field(default_factory=list)
+    innate: list[str] = field(default_factory=list)
 
 
 MECHANIC_RANGES: dict[str, tuple[float, float]] = {"progression_speed": (0.25, 3.0)}
@@ -273,6 +299,47 @@ class MoodStyle:
         )
 
 
+FAMILY_OVERRIDES_KEY = "family_overrides"
+FAMILY_LOCKED_KEYS = frozenset({
+    FAMILY_OVERRIDES_KEY, "name", "gender", "user_gender", "number", "generation",
+    "language", "visual", "outfit_policy", "mechanic_thresholds", "draw_ideas",
+})
+
+
+def _keyed(items: list) -> str:
+    for key in ("value", "id"):
+        if items and all(isinstance(x, dict) and key in x for x in items):
+            return key
+    return ""
+
+
+def merge_design(base, layer):
+    if isinstance(base, dict) and isinstance(layer, dict):
+        out = {k: copy.deepcopy(v) for k, v in base.items()}
+        for k, v in layer.items():
+            out[k] = merge_design(base[k], v) if k in base else copy.deepcopy(v)
+        return out
+    if isinstance(base, list) and isinstance(layer, list):
+        key = _keyed(base)
+        if key and key == _keyed(layer):
+            out = [copy.deepcopy(x) for x in base]
+            index = {x[key]: i for i, x in enumerate(base)}
+            for item in layer:
+                if item[key] in index:
+                    out[index[item[key]]] = merge_design(base[index[item[key]]], item)
+                else:
+                    out.append(copy.deepcopy(item))
+            return out
+    return copy.deepcopy(layer)
+
+
+def _char_gender(gender, user_gender):
+    if not isinstance(gender, str):
+        return gender
+    from persona.gender import CharGender
+    return CharGender(gender, user_gender)
+
+
 @dataclass
 class Character:
     name: str
@@ -283,6 +350,7 @@ class Character:
     behavioral_rules: list[str]
     capabilities: Capabilities = field(default_factory=Capabilities)
     archetype_intensity: float = 0.7
+    archetype_hint: str = ""
     appearance: str = ""
     age: str = ""
     compact_prompt: bool = False
@@ -331,12 +399,45 @@ class Character:
     user_gender: str = "male"
     response_style: str = ""
     prompt_overrides: str = ""
+    family_variants: dict[str, "Character"] = field(default_factory=dict, repr=False,
+                                                    compare=False)
+
+    def for_family(self, family: str) -> "Character":
+        return self.family_variants.get((family or "").strip().lower(), self)
 
     @classmethod
-    def from_yaml(cls, path: str | Path) -> "Character":
+    def from_yaml(cls, path: str | Path, user_gender: str | None = None) -> "Character":
         with open(path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f)
+        return cls.from_dict(data, user_gender=user_gender)
 
+    @classmethod
+    def from_dict(cls, data: dict, user_gender: str | None = None) -> "Character":
+        from persona.gender import normalize_user_gender, user_forms_deep
+        user_gender = normalize_user_gender(
+            user_gender if user_gender is not None else data.get("user_gender"))
+        data = dict(user_forms_deep(data, user_gender, data.get("gender", "female")),
+                    user_gender=user_gender)
+        base = cls._from_data(data)
+        overrides = data.get(FAMILY_OVERRIDES_KEY)
+        if overrides is None:
+            return base
+        if not isinstance(overrides, dict):
+            raise ValueError(f"{FAMILY_OVERRIDES_KEY}: нужен словарь «семейство → слой»")
+        plain = {k: v for k, v in data.items() if k != FAMILY_OVERRIDES_KEY}
+        for family, layer in overrides.items():
+            if not isinstance(layer, dict):
+                raise ValueError(f"{FAMILY_OVERRIDES_KEY}.{family}: слой должен быть словарём")
+            locked = sorted(set(layer) & FAMILY_LOCKED_KEYS)
+            if locked:
+                raise ValueError(f"{FAMILY_OVERRIDES_KEY}.{family}: эти поля общие для всех "
+                                 f"моделей и слоем не меняются: {', '.join(locked)}")
+            base.family_variants[str(family).strip().lower()] = cls._from_data(
+                merge_design(plain, layer))
+        return base
+
+    @classmethod
+    def _from_data(cls, data: dict) -> "Character":
         style_data = data.get("speaking_style", {})
         style = SpeakingStyle(
             honorific=style_data.get("honorific", "Господин"),
@@ -524,6 +625,7 @@ class Character:
         conditional_vulns = ConditionalVulnerabilities(
             opt_in=cv_opt_in,
             custom=cv_custom,
+            innate=[str(x) for x in (cv_data.get("innate") or [])],
         )
 
         cs_data = data.get("conditional_strengths") or {}
@@ -553,6 +655,7 @@ class Character:
         conditional_strengths = ConditionalStrengths(
             opt_in=cs_opt_in,
             custom=cs_custom,
+            innate=[str(x) for x in (cs_data.get("innate") or [])],
         )
 
         sc_data = (data.get("scenarios") or data.get("scenes")
@@ -595,6 +698,7 @@ class Character:
             behavioral_rules=data.get("behavioral_rules", []),
             capabilities=caps,
             archetype_intensity=data.get("archetype_intensity", 0.7),
+            archetype_hint=str(data.get("archetype_hint") or "").strip(),
             appearance=data.get("appearance", ""),
             age=data.get("age", ""),
             compact_prompt=data.get("compact_prompt", False),
@@ -629,7 +733,8 @@ class Character:
             generation=str(data.get("generation") or "").strip() or CURRENT_GENERATION,
             language=str(data.get("language") or "").strip() or DEFAULT_LANGUAGE,
             use_actions=data.get("use_actions", True),
-            gender=data.get("gender", "female"),
+            gender=_char_gender(data.get("gender", "female"),
+                                data.get("user_gender", "male")),
             user_gender=data.get("user_gender", "male"),
             response_style=data.get("response_style", ""),
             prompt_overrides=data.get("prompt_overrides", ""),

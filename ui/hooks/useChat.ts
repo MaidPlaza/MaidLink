@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { api, ChatSocket, type ChatStats, type GachaItem, type ModelLifecycleState } from "@/lib/api";
+import { api, ChatSocket, type ChatStats, type GachaItem, type ModelLifecycleState,
+         type RoomApproval, type RoomChange, type RoomDecision } from "@/lib/api";
 import { bindCommandSender } from "@/lib/commandBus";
 import { resolveUrl } from "@/lib/url";
 import { sounds } from "@/lib/sounds";
@@ -13,7 +14,8 @@ const MOOD_ID_BY_NAME = new Map<string, number>(
 
 export interface ChatMessage {
   id: string;
-  role: "user" | "character" | "system" | "divider" | "reminder_card" | "gacha_card";
+  role: "user" | "character" | "system" | "divider" | "reminder_card" | "gacha_card"
+    | "permission_card" | "room_card" | "room_change";
   content: string;
   timestamp: Date;
   thinking?: string;
@@ -34,6 +36,12 @@ export interface ChatMessage {
   reminderFallback?: string;
   reminderAcknowledged?: boolean;
   gacha?: GachaItem & { unlocked?: number; total?: number };
+  permissionHost?: string;
+  permissionAnswer?: "allowed" | "denied";
+  roomCard?: RoomApproval;
+  roomAnswer?: RoomDecision | "timeout";
+  roomChange?: RoomChange;
+  roomUndone?: boolean;
 }
 
 export function useChat() {
@@ -171,7 +179,23 @@ export function useChat() {
         setCurrentThinking(null);
 
         const sid = streamingIdRef.current;
-        if (sid != null && text.length >= streamShownRef.current) {
+        if (!text) {
+          streamingIdRef.current = null;
+          stopTypewriter();
+          setMessages((prev) => {
+            const kept = sid != null ? prev.filter((m) => m.id !== sid) : prev;
+            if (!thinking) return kept;
+            const depthCap = Math.max(0, kept.length - 8);
+            for (let i = kept.length - 1; i >= depthCap; i--) {
+              if (kept[i].role === "character") {
+                const next = [...kept];
+                next[i] = { ...kept[i], thinking };
+                return next;
+              }
+            }
+            return kept;
+          });
+        } else if (sid != null && text.length >= streamShownRef.current) {
           streamTargetRef.current = text;
           streamDoneRef.current = true;
           setMessages((prev) => prev.map((m) =>
@@ -333,6 +357,38 @@ export function useChat() {
         );
       },
 
+      onWebPermission: (host) => {
+        setMessages((prev) =>
+          prev.some((m) => m.role === "permission_card" && m.permissionHost === host
+                           && !m.permissionAnswer)
+            ? prev
+            : [...prev, { id: nextId(), role: "permission_card", content: host,
+                          timestamp: new Date(), permissionHost: host }],
+        );
+      },
+
+      onRoomApproval: (req) => {
+        setMessages((prev) => [
+          ...prev,
+          { id: nextId(), role: "room_card", content: req.path || req.what || "",
+            timestamp: new Date(), roomCard: req },
+        ]);
+      },
+      onRoomApprovalClosed: (id, decision) => {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.role === "room_card" && m.roomCard?.id === id && !m.roomAnswer
+              ? { ...m, roomAnswer: decision }
+              : m));
+      },
+      onRoomChange: (change) => {
+        setMessages((prev) => [
+          ...prev,
+          { id: nextId(), role: "room_change", content: change.path,
+            timestamp: new Date(), roomChange: change },
+        ]);
+      },
+
       onPersonaStatus: (state, reason) => {
         setPersonaStatus(state ? { state, reason } : null);
       },
@@ -463,6 +519,69 @@ export function useChat() {
     );
   }, []);
 
+  const answerWebPermission = useCallback(async (host: string, allow: boolean) => {
+    try {
+      const res = await api.webPermission(host, allow);
+      if (res?.error) throw new Error(res.error);
+    } catch {
+      setMessages((prev) => [
+        ...prev,
+        { id: nextId(), role: "system", content: "Не удалось сохранить ответ — попробуйте ещё раз.",
+          timestamp: new Date() },
+      ]);
+      return;
+    }
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.role === "permission_card" && m.permissionHost === host && !m.permissionAnswer
+          ? { ...m, permissionAnswer: allow ? "allowed" : "denied" }
+          : m
+      )
+    );
+    sendMessage(allow ? `Разрешаю запросы на ${host}.` : `Не разрешаю запросы на ${host}.`);
+  }, [sendMessage]);
+
+  const answerRoomCard = useCallback(async (id: string, decision: RoomDecision) => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.role === "room_card" && m.roomCard?.id === id && !m.roomAnswer
+          ? { ...m, roomAnswer: decision }
+          : m));
+    try {
+      await api.roomApproval(id, decision);
+    } catch {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.role === "room_card" && m.roomCard?.id === id ? { ...m, roomAnswer: "timeout" } : m));
+    }
+  }, []);
+
+  const undoRoomChange = useCallback(async (changeId: string) => {
+    let res: { ok?: boolean; done?: string; error?: string } = {};
+    try {
+      res = await api.roomUndo(changeId);
+    } catch {
+      res = { error: "не удалось связаться с приложением" };
+    }
+    setMessages((prev) => [
+      ...prev.map((m) =>
+        m.role === "room_change" && m.roomChange?.change_id === changeId && res.ok
+          ? { ...m, roomUndone: true }
+          : m),
+      { id: nextId(), role: "system" as const,
+        content: res.ok ? `↩ ${res.done || "Изменение возвращено"}` : `Вернуть не вышло: ${res.error || "ошибка"}`,
+        timestamp: new Date() },
+    ]);
+  }, []);
+
+  const openRoom = useCallback(async () => {
+    try {
+      const list = await api.characters();
+      const act = list.characters.find((c) => c.active);
+      if (act) await api.openCharacterRoom(act.id);
+    } catch {}
+  }, []);
+
   const endSession = useCallback(() => {
     socketRef.current?.endSession();
   }, []);
@@ -477,6 +596,10 @@ export function useChat() {
     pushGachaCard,
     notifyKeystroke,
     acknowledgeReminder,
+    answerWebPermission,
+    answerRoomCard,
+    undoRoomChange,
+    openRoom,
     isConnected,
     isGenerating,
     currentThinking,

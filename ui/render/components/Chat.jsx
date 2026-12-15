@@ -1,4 +1,5 @@
 import React, { useCallback, useRef, useState, useEffect, useLayoutEffect } from 'react'
+import { createPortal } from 'react-dom'
 import avatarImg from '../../assets/avatars/avatar_0.png'
 import messageBg from '../../assets/svgStructure/message_background.svg'
 import { useUIStructure, emoteSvg, chatWindowSvgs, sidePanelSvg, sidePanelButtonSvg, messagesContainerSvg, chatBackgroundSvg, userMessageTailSvg, notificationSvg } from '@/lib/uiStructure'
@@ -23,6 +24,7 @@ import GachaHowTo from './GachaHowTo'
 import UsageGuide from './UsageGuide'
 import GachaRevealCard, { isGachaRevealed } from './GachaRevealCard'
 import { markOffscreen } from '@/lib/offscreen'
+import { openInViewer } from '@/lib/imageViewer'
 
 const SLASH_HINTS_ENABLED = import.meta.env.DEV
 
@@ -31,14 +33,16 @@ const MAX_FILES_FALLBACK = 1
 const SETTINGS_PANEL_MS = 300
 const CHAT_CARD_CLOSE_MS = 600
 
-const DOC_EXTS = ['.txt', '.json', '.md', '.pdf']
+const DOC_EXTS = ['.txt', '.json', '.md', '.pdf', '.docx']
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg']
-const ATTACH_EXTS = new Set(['.txt', '.md', '.pdf'])
+const ATTACH_EXTS = new Set(['.txt', '.md', '.pdf', '.docx'])
+const BINARY_DOC_EXTS = new Set(['.pdf', '.docx'])
 const DOC_TYPES = [
   'text/plain',
   'application/json',
   'text/markdown',
   'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 ]
 const IMAGE_TYPES = ['image/png', 'image/jpeg']
 
@@ -120,6 +124,11 @@ function ticketsWord(n) {
   if (d > 1 && d < 5) return 'билета'
   return 'билетов'
 }
+function fmtCost(cost) {
+  const c = Number(cost)
+  if (!Number.isFinite(c) || c <= 0) return ''
+  return c < 0.0001 ? '<$0.0001' : `$${c.toFixed(4)}`
+}
 function fmtStats(s) {
   if (!s) return ''
   const p = []
@@ -135,6 +144,8 @@ function fmtStats(s) {
     if (layers.length) t += ` [ ${layers.join(' · ')} ]`
     p.push(t)
   }
+  const cost = fmtCost(s.cost)
+  if (cost) p.push(cost)
   return p.join(' · ')
 }
 
@@ -226,7 +237,7 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
   const sentHistoryRef = useRef([])
   const historyIndexRef = useRef(null)
   const draftRef = useRef('')
-  const { messages, sendMessage: sendChat, endSession, postFileMessage, notifyKeystroke, isGenerating, pushSystem, pushGachaCard, acknowledgeReminder, appStatus, gachaVersion } = chat
+  const { messages, sendMessage: sendChat, endSession, postFileMessage, notifyKeystroke, isGenerating, pushSystem, pushGachaCard, acknowledgeReminder, answerWebPermission, answerRoomCard, undoRoomChange, openRoom, appStatus, gachaVersion } = chat
 
   useEffect(() => {
     function onKey(e) {
@@ -377,6 +388,22 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
   const favKey = (src) => String(src || '').replace(/^https?:\/\/[^/]+/, '').split('?')[0]
   const isFavoritable = (msg) => !!msg.image && !msg.youtubeId && msg.mediaKind !== 'video'
     && (msg.imageGenSeconds != null || /\/media\/generated\//.test(msg.image))
+  const [lightbox, setLightbox] = useState(null)
+  function openChatImage(msg, el, title) {
+    if (!msg.image) return
+    const label = [title, msg.time].filter(Boolean).join(' · ')
+    const id = /^data:|^blob:/.test(msg.image) ? `chat:${msg.key}` : `chat:${favKey(msg.image)}`
+    if (openInViewer({ id, url: msg.image, mode: 'chat', title: label,
+                       width: el?.naturalWidth || undefined,
+                       height: el?.naturalHeight || undefined })) return
+    setLightbox({ src: msg.image, title: label })
+  }
+  useEffect(() => {
+    if (!lightbox) return undefined
+    const onKey = (e) => { if (e.key === 'Escape') setLightbox(null) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [lightbox])
   async function toggleFavorite(msg) {
     const key = favKey(msg.image)
     const cur = favorites[key]
@@ -543,7 +570,7 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
     const ext = extOf(file.name)
     if (ATTACH_EXTS.has(ext)) {
       if (queueDocumentFile(file)) return
-      if (ext === '.pdf') return
+      if (BINARY_DOC_EXTS.has(ext)) return
     }
     const reader = new FileReader()
     reader.onload = evt => {
@@ -738,7 +765,7 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
       const arg = text.slice(6).trim().toLowerCase()
       const on = arg !== 'off' && arg !== 'выкл'
       const vram = Number(arg) || 0
-      api.setupMock(on, vram, arg === 'terms').then(() => window.location.reload()).catch(() => {})
+      api.setupMock(on, vram, arg === 'terms', arg === 'key').then(() => window.location.reload()).catch(() => {})
       setTextValue('')
       inputRef.current?.focus()
       return
@@ -1093,6 +1120,12 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
     reminderFallback: m.reminderFallback,
     reminderAcknowledged: m.reminderAcknowledged,
     gacha: m.gacha,
+    permissionHost: m.permissionHost,
+    permissionAnswer: m.permissionAnswer,
+    roomCard: m.roomCard,
+    roomAnswer: m.roomAnswer,
+    roomChange: m.roomChange,
+    roomUndone: m.roomUndone,
   }))
   const gachaHoldIdx = view.findIndex((m) => m.role === 'gacha_card' && !isGachaRevealed(m.key))
   const shownView = gachaHoldIdx < 0
@@ -1230,6 +1263,122 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
                         </div>
                       )
                     }
+                    if (msg.role === 'permission_card') {
+                      const answered = !!msg.permissionAnswer
+                      return (
+                        <div key={msg.key} className="chat-message chat-message--reminder">
+                          <div className="chat-reminder-card">
+                            <div
+                              className='chat-notification-svg-decoration  no-select'
+                              dangerouslySetInnerHTML={{ __html: notificationSvg(svgStructure, 'panel') }}
+                            />
+                            <div className="chat-reminder-head">
+                              <span
+                                className="chat-reminder-head-icon"
+                                dangerouslySetInnerHTML={{ __html: notificationSvg(svgStructure, 'icon') }}
+                              />
+                              <span>Разрешение</span>
+                            </div>
+                            <div
+                              className="chat-reminder-title chat-permission-title"
+                              title={`Сайт: ${msg.permissionHost}. На него уйдёт только текст запроса — без паролей и ключей. Разрешение запомнится для этого сайта.`}
+                            >
+                              {character?.name || 'Персонаж'} хочет обращаться к сайту {msg.permissionHost} напрямую. Разрешить?
+                            </div>
+                            <div className="chat-permission-actions">
+                              <button
+                                className="chat-reminder-ack-button"
+                                disabled={answered}
+                                onClick={() => answerWebPermission(msg.permissionHost, true)}
+                              >
+                                {msg.permissionAnswer === 'allowed' ? '✓ Разрешено' : 'Разрешить'}
+                              </button>
+                              <button
+                                className="chat-reminder-ack-button"
+                                disabled={answered}
+                                onClick={() => answerWebPermission(msg.permissionHost, false)}
+                              >
+                                {msg.permissionAnswer === 'denied' ? '✓ Не разрешено' : 'Не разрешать'}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    }
+                    if (msg.role === 'room_card') {
+                      const card = msg.roomCard || {}
+                      const answered = !!msg.roomAnswer
+                      const who = character?.name || 'Персонаж'
+                      const opWord = { edit: 'поправить', overwrite: 'переписать', delete: 'убрать' }[card.op] || 'изменить'
+                      const question = card.kind === 'web_with_user_files'
+                        ? `${who} хочет обратиться в интернет, пока читает ваш файл «${(card.files || [])[0] || ''}». Разрешить?`
+                        : `${who} хочет ${opWord} ваш файл «${card.path || ''}». Разрешить?`
+                      const detail = card.kind === 'web_with_user_files'
+                        ? `Что уйдёт в интернет: ${card.what || card.tool || 'запрос'}. Файлы перед персонажем: ${(card.files || []).join(', ')}.`
+                        : card.op === 'delete'
+                          ? 'Файл уйдёт в корзину комнаты — его можно вернуть.'
+                          : `Было: ${card.old || '—'}\nСтанет: ${card.new || '—'}\nПрежняя версия сохранится — её можно вернуть.`
+                      const mark = (d, label) => (msg.roomAnswer === d ? `✓ ${label}` : label)
+                      return (
+                        <div key={msg.key} className="chat-message chat-message--reminder">
+                          <div className="chat-reminder-card">
+                            <div
+                              className='chat-notification-svg-decoration  no-select'
+                              dangerouslySetInnerHTML={{ __html: notificationSvg(svgStructure, 'panel') }}
+                            />
+                            <div className="chat-reminder-head">
+                              <span
+                                className="chat-reminder-head-icon"
+                                dangerouslySetInnerHTML={{ __html: notificationSvg(svgStructure, 'icon') }}
+                              />
+                              <span>{msg.roomAnswer === 'timeout' ? 'Вопрос закрыт — ответа не было' : 'Разрешение'}</span>
+                            </div>
+                            <div className="chat-reminder-title chat-permission-title" title={detail}>
+                              {question}
+                            </div>
+                            <div className="chat-permission-actions chat-room-card-actions">
+                              <button className="chat-reminder-ack-button" disabled={answered}
+                                title="Только это действие"
+                                onClick={() => answerRoomCard(card.id, 'once')}>
+                                {mark('once', 'Разово')}
+                              </button>
+                              <button className="chat-reminder-ack-button" disabled={answered}
+                                title="Не спрашивать до конца разговора"
+                                onClick={() => answerRoomCard(card.id, 'session')}>
+                                {mark('session', 'На разговор')}
+                              </button>
+                              <button className="chat-reminder-ack-button" disabled={answered}
+                                title="Не спрашивать больше (меняется в карточке персонажа)"
+                                onClick={() => answerRoomCard(card.id, 'always')}>
+                                {mark('always', 'Всегда')}
+                              </button>
+                              <button className="chat-reminder-ack-button" disabled={answered}
+                                onClick={() => answerRoomCard(card.id, 'deny')}>
+                                {mark('deny', 'Нет')}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    }
+                    if (msg.role === 'room_change') {
+                      const ch = msg.roomChange || {}
+                      const whose = ch.owner === 'user' ? 'ваш файл' : 'файл'
+                      return (
+                        <div key={msg.key} className="chat-message chat-message--system">
+                          <div className="chat-message-system-pill chat-room-plate">
+                            <span>📄 {ch.verb ? ch.verb[0].toUpperCase() + ch.verb.slice(1) : 'Изменён'} {whose} «{ch.path}»</span>
+                            <span className="chat-room-plate-actions">
+                              <button className="chat-room-plate-button" onClick={() => openRoom()}>Открыть</button>
+                              <button className="chat-room-plate-button" disabled={!!msg.roomUndone}
+                                onClick={() => undoRoomChange(ch.change_id)}>
+                                {msg.roomUndone ? 'Возвращено' : 'Вернуть'}
+                              </button>
+                            </span>
+                          </div>
+                        </div>
+                      )
+                    }
                     if (msg.role === 'gacha_card') {
                       return (
                         <div key={msg.key} className="chat-message chat-message--gacha no-select">
@@ -1257,7 +1406,10 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
                         <div className="chat-message-bubble-wrap">
                         
                           <div className="chat-message-bubble-picture">
-                          {msg.image && <img className="chat-message-image" src={msg.image} alt="" onLoad={() => messagesContentRef.current?.scrollTo({ top: messagesContentRef.current.scrollHeight })} />}
+                          {msg.image && <img className="chat-message-image chat-message-image--zoomable" src={msg.image} alt=""
+                            title="Открыть на весь экран"
+                            onClick={(e) => openChatImage(msg, e.currentTarget, 'Ваше изображение')}
+                            onLoad={() => messagesContentRef.current?.scrollTo({ top: messagesContentRef.current.scrollHeight })} />}
                           </div>
                           <div className="chat-message-bubble-area">
                             <div className="chat-message-bubble-picture-text">
@@ -1348,7 +1500,11 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
                                 : msg.mediaKind === 'video'
                                 ? <video className={`chat-message-image${msg.text ? ' chat-message-image--captioned' : ''}`} src={msg.image} controls loop
                                     onLoadedData={() => messagesContentRef.current?.scrollTo({ top: messagesContentRef.current.scrollHeight })} />
-                                : msg.image && <img className={`chat-message-image${msg.text ? ' chat-message-image--captioned' : ''}`} src={msg.image} alt="" onLoad={() => messagesContentRef.current?.scrollTo({ top: messagesContentRef.current.scrollHeight })} />}
+                                : msg.image && <img className={`chat-message-image chat-message-image--zoomable${msg.text ? ' chat-message-image--captioned' : ''}`} src={msg.image} alt=""
+                                    title="Открыть на весь экран"
+                                    onClick={(e) => openChatImage(msg, e.currentTarget,
+                                      isFavoritable(msg) ? 'Снимок' : 'Картинка из интернета')}
+                                    onLoad={() => messagesContentRef.current?.scrollTo({ top: messagesContentRef.current.scrollHeight })} />}
                               {isFavoritable(msg) && (
                                 <button
                                   type="button"
@@ -1724,6 +1880,19 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
       <div className="window-controls-container">
         <WindowControls onToggleExpand={onToggleExpand} />
       </div>
+
+      {lightbox && createPortal(
+        <div className="character-gallery-lightbox" onClick={() => setLightbox(null)}>
+          <div className="character-gallery-lightbox-body" onClick={(e) => e.stopPropagation()}>
+            <img src={lightbox.src} alt="" />
+            <div className="character-gallery-lightbox-bar">
+              <span className="character-gallery-lightbox-intent">{lightbox.title}</span>
+              <button type="button" onClick={() => setLightbox(null)}>Закрыть</button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
   
         
     </div>

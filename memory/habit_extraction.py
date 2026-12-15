@@ -5,7 +5,7 @@ import re
 from datetime import datetime
 
 
-HABIT_EXTRACT_PROMPT = """Ты — аналитик памяти {char_name}. Прочитай диалог и реши, есть ли у {honorific}а ЯВНАЯ РЕГУЛЯРНАЯ потребность, о которой стоит завести повторяющееся напоминание. Верни СТРОГО JSON.
+HABIT_EXTRACT_PROMPT = """Ты — аналитик памяти {char_name}. Прочитай диалог и реши, есть ли у ⟪{honorific}а⟫ ЯВНАЯ РЕГУЛЯРНАЯ потребность, о которой стоит завести повторяющееся напоминание. Верни СТРОГО JSON.
 
 Уже стоят напоминания (НЕ дублируй их и близкие по смыслу):
 {existing_list}
@@ -15,9 +15,9 @@ HABIT_EXTRACT_PROMPT = """Ты — аналитик памяти {char_name}. П
 Для weekly: {{"freq": "weekly", "time": "HH:MM", "days": [0..6]}} (0=пн, 6=вс).
 
 ЖЁСТКИЕ правила (нарушить = навязчивость, это хуже, чем пропустить):
-- Потребность должна быть РЕГУЛЯРНОЙ и ЯВНОЙ: он сам говорит, что постоянно забывает/пропускает/жалеет («опять забыл таблетки», «вечно засиживаюсь и пропускаю разминку»). Разовые дела, вкусы, планы — НЕТ.
-- Одного упоминания мало, если в нём нет повторяемости («сегодня забыл» ≠ «вечно забываю»).
-- Время выбери из контекста (принял таблетки утром → утро ~09:00; разминка вечером → ~21:00); не сказано — разумный час.
+- Потребность должна быть РЕГУЛЯРНОЙ и ЯВНОЙ: ⟪он⟫ ⟪сам⟫ говорит, что постоянно забывает/пропускает/жалеет («опять ⟪забыл⟫ таблетки», «вечно засиживаюсь и пропускаю разминку»). Разовые дела, вкусы, планы — НЕТ.
+- Одного упоминания мало, если в нём нет повторяемости («сегодня ⟪забыл⟫» ≠ «вечно забываю»).
+- Время выбери из контекста (⟪принял⟫ таблетки утром → утро ~09:00; разминка вечером → ~21:00); не сказано — разумный час.
 - МАКСИМУМ ОДНА привычка. Чаще всего правильный ответ — НИ ОДНОЙ.
 - Любое сомнение → {{"habits": []}}.
 Только JSON."""
@@ -80,7 +80,20 @@ def extract_habits_from_session(messages, memory, char_name: str = "",
         print(f"[habit] LLM fail: {type(e).__name__}: {e}")
         return res
 
-    items = _parse(raw)[:1]
+    return apply_habits(_parse(raw), memory)
+
+
+def apply_habits(items, memory) -> dict:
+    from services.recurring_schedule import (MAX_ACTIVE_RECURRING,
+                                             active_recurring, next_fire_at,
+                                             parse_schedule)
+
+    res = {"created": 0, "skipped": 0}
+    if len(active_recurring(memory)) >= MAX_ACTIVE_RECURRING:
+        return res
+    items = [h for h in (items or [])
+             if isinstance(h, dict) and str(h.get("description") or "").strip()]
+    items = items[:1]
     now = datetime.now()
     for h in items:
         schedule = parse_schedule(h.get("schedule"))

@@ -141,7 +141,7 @@ def _build_plan_extract_system(deps: SemanticDeps) -> str:
         '"notes": "<доп. детали или пусто>"}\n\n'
         "Правила:\n"
         "- description и date обязательны.\n"
-        "- date оставляй ЧЕЛОВЕЧЕСКОЙ фразой, как сказал пользователь («в субботу "
+        "- date оставляй ЧЕЛОВЕЧЕСКОЙ фразой, как ⟪сказал⟫ ⟪пользователь|собеседница⟫ («в субботу "
         "вечером», «20 апреля в 15:00») — НЕ переводи в ISO/числа.\n"
         "- participants — ТОЛЬКО явно названные люди/места/организации (Виктор, мама, "
         "кафе «Заварка»), без выдумок. Никого не названо → [].\n"
@@ -152,7 +152,7 @@ def _build_plan_extract_system(deps: SemanticDeps) -> str:
 def _plan_executor(parsed: dict, deps: SemanticDeps) -> SemanticResult:
     mem = deps.memory
     if mem is None:
-        return SemanticResult(ok=False, message="Память недоступна — не смогла запланировать.")
+        return SemanticResult(ok=False, message="Память недоступна — не ⟨смогла⟩ запланировать.")
     description = str(parsed.get("description") or "").strip()
     date = str(parsed.get("date") or "").strip()
     where = str(parsed.get("where") or "").strip()
@@ -160,7 +160,7 @@ def _plan_executor(parsed: dict, deps: SemanticDeps) -> SemanticResult:
     participants = parsed.get("participants") or []
     if not description or not date:
         return SemanticResult(ok=False,
-                              message="Не поняла, что и когда запланировать — скажи подробнее?")
+                              message="Не ⟨поняла⟩, что и когда запланировать — скажи подробнее?")
 
     links = _resolve_participants(participants, mem, debug=deps.debug)
     details = {"description": description, "due_date": date, "status": "ожидает"}
@@ -238,10 +238,10 @@ PLAN_EVENT_TOOL = make_semantic_tool(
     ],
     capability="планирование",
     ack=("План ПРИНЯТ и сейчас оформляется (подтверждение с деталями придёт "
-         "следующей репликой). СЕЙЧАС ответь ОЧЕНЬ коротко в характере — что приняла "
+         "следующей репликой). СЕЙЧАС ответь ОЧЕНЬ коротко в характере — что ⟨приняла⟩ "
          "и сейчас оформишь (например «Момент~», «Сейчас запланирую~»). НЕ называй "
          "детали сейчас. НЕ вызывай plan_event снова."),
-    fail_message="Не разобрала, что именно запланировать — скажи иначе: что, когда и с кем?",
+    fail_message="Не ⟨разобрала⟩, что именно запланировать — скажи иначе: что, когда и с кем?",
     empty_hint=("plan_event вызван без intent. Впиши одной фразой, что запланировать "
                 "— например «ужин с Виктором в субботу вечером». Если планировать "
                 "нечего — просто ответь словами."),
@@ -295,15 +295,15 @@ def _build_update_extract_system(deps: SemanticDeps) -> str:
 def _update_executor(parsed: dict, deps: SemanticDeps) -> SemanticResult:
     mem = deps.memory
     if mem is None:
-        return SemanticResult(ok=False, message="Память недоступна — не смогла изменить.")
+        return SemanticResult(ok=False, message="Память недоступна — не ⟨смогла⟩ изменить.")
     target = str(parsed.get("target") or "").strip()
     if not target:
         return SemanticResult(ok=False,
-                              message="Не поняла, какое событие изменить — уточни название?")
+                              message="Не ⟨поняла⟩, какое событие изменить — уточни название?")
     record = _find_plan_event(mem, target)
     if record is None:
         return SemanticResult(ok=False,
-                              message=f"Не нашла в планах «{target}» — может, оно называется иначе?")
+                              message=f"Не ⟨нашла⟩ в планах «{target}» — может, оно называется иначе?")
 
     new_date = str(parsed.get("new_date") or "").strip()
     status = str(parsed.get("status") or "").strip().lower()
@@ -381,9 +381,9 @@ UPDATE_EVENT_TOOL = make_semantic_tool(
     ],
     capability="планирование",
     ack=("Изменение ПРИНЯТО и сейчас применяется (подтверждение придёт следующей "
-         "репликой). СЕЙЧАС ответь ОЧЕНЬ коротко в характере, что приняла и сейчас "
+         "репликой). СЕЙЧАС ответь ОЧЕНЬ коротко в характере, что ⟨приняла⟩ и сейчас "
          "поправишь (например «Момент~»). НЕ называй детали. НЕ вызывай update_event снова."),
-    fail_message="Не разобрала, какое событие и как изменить — скажи иначе?",
+    fail_message="Не ⟨разобрала⟩, какое событие и как изменить — скажи иначе?",
     empty_hint=("update_event вызван без intent. Впиши одной фразой, какое событие и "
                 "что поменять — например «перенеси ужин с Виктором на воскресенье». "
                 "Если менять нечего — просто ответь словами."),

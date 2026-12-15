@@ -6,6 +6,44 @@ from services.log_privacy import priv
 from tools.registry import ToolContext
 
 
+WHEN_PERIODS = ("сегодня", "вчера", "позавчера", "неделя", "месяц")
+
+
+def with_search_filters(tools: list[dict] | None) -> list[dict]:
+    import copy
+    from memory.entity_schema import RELATION_CATEGORIES
+    out: list[dict] = []
+    for t in tools or []:
+        fn = t.get("function") or {}
+        if fn.get("name") != "search_memory":
+            out.append(t)
+            continue
+        t = copy.deepcopy(t)
+        fn = t["function"]
+        fn["description"] = (fn.get("description", "").rstrip()
+                             + " Можно искать по смыслу (query), по типу записи (type), "
+                               "за период (when) и по кругу людей (relation) — фильтры "
+                               "сочетаются с query.")
+        props = fn.setdefault("parameters", {}).setdefault("properties", {})
+        props["when"] = {
+            "type": "string",
+            "description": ("Период, когда запись появилась: "
+                            + ", ".join(WHEN_PERIODS)
+                            + " — или дата ГГГГ-ММ-ДД. Для вопросов «что было вчера», "
+                              "«чем занимались на неделе»; с type=\"событие\" — что "
+                              "происходило. Для будущего (планы на субботу) не "
+                              "подходит — ищи словами в query."),
+        }
+        props["relation"] = {
+            "type": "string",
+            "enum": list(RELATION_CATEGORIES),
+            "description": ("Все люди этого круга («мои друзья», «вся семья», "
+                            "«коллеги») — вернутся их карточки; query при этом не нужен."),
+        }
+        out.append(t)
+    return out
+
+
 def handle_search_memory(args: dict, ctx: ToolContext) -> str:
     mem = ctx.memory
     if mem is None:
@@ -23,15 +61,31 @@ def handle_search_memory(args: dict, ctx: ToolContext) -> str:
         if type_filter is None:
             return (f"Неизвестный тип {raw_type!r}. Доступные типы: {types_line}. "
                     f"Дневники — это type=\"рефлексия\".")
-    if not query and not type_filter:
+    when = (args.get("when") or args.get("period") or "").strip().lower()
+    relation = (args.get("relation") or "").strip().lower()
+    if relation:
+        from memory.entity_schema import normalize_relation
+        if not normalize_relation(relation):
+            relation = ""
+    if not query and not type_filter and not when and not relation:
         return ("Укажи query (что искать) и/или type (тип записей). "
                 f"Типы: {types_line}.")
 
-    results = mem.search(query, type_filter=type_filter)
+    if relation:
+        results = mem.search(f"связь:{relation}")
+    else:
+        results = mem.search(f"когда:{when} {query}".strip() if when else query,
+                             type_filter=type_filter)
     if ctx.debug:
         print(f"\n[MEM] search_memory(«{priv(query)}», type={type_filter!r}) "
               f"→ {len(results)} results")
     if not results:
+        if relation:
+            return f"Людей с такой связью («{relation}») в памяти нет."
+        if when:
+            what = f" по запросу «{query}»" if query else ""
+            return (f"За период «{when}»{what} записей нет. Попробуй шире (неделя, "
+                    f"месяц) или без периода.")
         if query.startswith("тип:"):
             return f"Такого типа нет. Доступные типы: {types_line}"
         if type_filter and not query:

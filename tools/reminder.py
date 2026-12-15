@@ -203,7 +203,7 @@ def _build_reminder_extract_system(deps: SemanticDeps) -> str:
 def _reminder_executor(parsed: dict, deps: SemanticDeps) -> SemanticResult:
     mem = deps.memory
     if mem is None:
-        return SemanticResult(ok=False, message="Память недоступна — не смогла поставить напоминание.")
+        return SemanticResult(ok=False, message="Память недоступна — не ⟨смогла⟩ поставить напоминание.")
 
     description = str(parsed.get("description") or "").strip()
     fire_at_raw = str(parsed.get("fire_at") or "").strip()
@@ -214,7 +214,7 @@ def _reminder_executor(parsed: dict, deps: SemanticDeps) -> SemanticResult:
 
     if not description or not fire_at_raw:
         return SemanticResult(ok=False,
-                              message="Не поняла, о чём или когда напомнить — скажи чуть подробнее?")
+                              message="Не ⟨поняла⟩, о чём или когда напомнить — скажи чуть подробнее?")
     if kind not in VALID_KINDS:
         kind = "one_shot"
 
@@ -222,7 +222,7 @@ def _reminder_executor(parsed: dict, deps: SemanticDeps) -> SemanticResult:
         fire_at = parse_fire_at(fire_at_raw)
     except ValueError:
         return SemanticResult(ok=False,
-                              message="Не разобрала время — скажи иначе, например «завтра в 15:00»?")
+                              message="Не ⟨разобрала⟩ время — скажи иначе, например «завтра в 15:00»?")
 
     now = datetime.fromtimestamp(deps.now) if deps.now else datetime.now()
     if fire_at <= now:
@@ -361,7 +361,7 @@ def handle_cancel_reminder(args: dict, ctx: ToolContext) -> str:
         hits = [r for r in pending
                 if text in (r.details.get("description") or r.title).lower()]
         if not hits:
-            return f"Не нашла активного напоминания про «{text}» — посмотри list_reminders()."
+            return f"Не ⟨нашла⟩ активного напоминания про «{text}» — посмотри list_reminders()."
         if len(hits) > 1:
             opts = "\n".join(f"  - [{r.record_id}] "
                              f"{r.details.get('description') or r.title}"
@@ -396,13 +396,13 @@ SET_REMINDER_HELP = """set_reminder(intent) — поставить напоми�
   - «в понедельник утром позвонить маме»
   - «за час до тренировки в 19:00 собрать вещи» (подготовка к событию)
   - «каждый вечер в 21:30 разминка» (повторяющееся — станет регулярным,
-    будешь напоминать сама живой репликой; отмена — cancel_reminder)
+    будешь напоминать ⟨сама⟩ живой репликой; отмена — cancel_reminder)
 
 Что происходит:
   1. Запоминается твой intent.
   2. После твоей реплики система извлекает точное время и ставит напоминание;
      приходит короткое подтверждение с разобранной датой/временем.
-  3. Когда время наступит — ты напомнишь сама (отдельным сообщением).
+  3. Когда время наступит — ты напомнишь ⟨сама⟩ (отдельным сообщением).
 
 Когда НЕ использовать: если просто спросили который час — это get_time.
 Посмотреть активные напоминания — list_reminders().
@@ -414,7 +414,7 @@ SET_REMINDER_TOOL = make_semantic_tool(
     description=(
         "Поставить напоминание. Опиши ОДНОЙ фразой О ЧЁМ и КОГДА — например "
         "«завтра в 15:00 про врача», «через 2 часа проверить почту». Точное время "
-        "и формат разберёт система; считать дату самой НЕ нужно."
+        "и формат разберёт система; считать дату ⟨самой|самому⟩ НЕ нужно."
     ),
     intent_arg_desc=(
         "О чём и когда напомнить, одной фразой по-русски: «завтра в 15:00 про "
@@ -431,11 +431,11 @@ SET_REMINDER_TOOL = make_semantic_tool(
     capability="reminder",
     ack=("Напоминание ПРИНЯТО и сейчас оформляется (готовность с точной датой/"
          "временем подтвердит СЛЕДУЮЩАЯ реплика через пару секунд). СЕЙЧАС ответь "
-         "ОЧЕНЬ коротко в характере — ТОЛЬКО что приняла и сейчас займёшься: "
+         "ОЧЕНЬ коротко в характере — ТОЛЬКО что ⟨приняла⟩ и сейчас займёшься: "
          "например «Момент~», «Сейчас сделаю~», «Конечно, секунду~». НЕ говори, что "
          "уже готово/настроено, и НЕ называй время — это скажет следующая реплика. "
          "НЕ вызывай set_reminder снова."),
-    fail_message="Не разобрала запрос на напоминание — скажи иначе: о чём и когда?",
+    fail_message="Не ⟨разобрала⟩ запрос на напоминание — скажи иначе: о чём и когда?",
     empty_hint=("set_reminder вызван без intent. Впиши одной фразой о чём и когда "
                 "напомнить — например «завтра в 15:00 про врача». Если напоминание "
                 "не нужно — просто ответь словами."),
@@ -490,14 +490,14 @@ CANCEL_REMINDER_TOOL = Tool(
     },
     handler=handle_cancel_reminder,
     summary=("cancel_reminder(record_id|text) — отменить напоминание "
-             "(включая регулярные) по просьбе Господина"),
+             "(включая регулярные) по просьбе ⟪Господина|Госпожи⟫"),
     help=(
         "cancel_reminder — отменить напоминание.\n\n"
         "Параметры (достаточно одного):\n"
         "  record_id — id из list_reminders (надёжнее)\n"
         "  text      — о чём оно («разминка») — сработает при однозначном "
         "совпадении\n\n"
-        "Используй когда Господин просит не напоминать: «хватит напоминать про "
+        "Используй когда ⟪Господин⟫ просит не напоминать: «хватит напоминать про "
         "разминку», «убери напоминание про таблетки»."
     ),
 )

@@ -20,6 +20,7 @@ _MANAGED: dict[str, tuple[str, type]] = {
     "llm.reasoning_mode": ("llm.reasoning_mode", str),
     "llm.vram_free_mib": ("llm.vram_free_mib", int),
     "llm.preset": ("llm.preset", str),
+    "user.gender": ("user_gender", str),
 }
 
 
@@ -27,6 +28,13 @@ _DEV_ONLY = frozenset({"image_gen.keep_generated"})
 
 _STATE: dict[str, tuple[str, type]] = {
     "character_id": ("character_id", str),
+    "llm.cloud_choice": ("llm.cloud_choice", str),
+    "llm.cloud_base": ("llm.cloud_base", str),
+    "llm.cloud_model": ("llm.cloud_model", str),
+    "llm.cloud_family": ("llm.cloud_family", str),
+    "llm.cloud_vision": ("llm.cloud_vision", str),
+    "llm.cloud_endpoints": ("llm.cloud_endpoints", list),
+    "llm.cloud_key_host": ("llm.cloud_key_host", str),
 }
 
 
@@ -51,6 +59,9 @@ def _coerce(typ: type, value: Any) -> Any:
             return int(float(value))
         except (TypeError, ValueError):
             return 0
+    if typ is list:
+        from config import clean_cloud_endpoints
+        return clean_cloud_endpoints(value)
     if typ is dict:
         if isinstance(value, str):
             try:
@@ -113,6 +124,9 @@ def load_overlay(config: Any, project_root: Path) -> None:
 def _save(config: Any, project_root: Path) -> None:
     data = read_current(config)
     data.update({key: _get_attr(config, cfg_path) for key, (cfg_path, _t) in _STATE.items()})
+    if "llm.model_choice" in data:
+        from config import persisted_model_choice
+        data["llm.model_choice"] = persisted_model_choice(config)
     path = _settings_path(project_root)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -35,6 +35,7 @@ class AssetCatalog:
         self.modifiers = modifiers
         self.errors = errors
         self.own_outfit_ids: set[str] = set()
+        self._registered: dict[str, Outfit] = {}
 
     @classmethod
     def load(cls, project_root: Path | str,
@@ -67,6 +68,22 @@ class AssetCatalog:
             modifiers=modifiers, errors=errors,
         )
 
+    def refresh(self, project_root: Path | str,
+                *, assets_root: Path | str | None = None) -> dict:
+        return self.adopt(AssetCatalog.load(project_root, assets_root=assets_root))
+
+    def adopt(self, fresh: "AssetCatalog") -> dict:
+        outfits = dict(fresh.outfits)
+        outfits.update(self._registered)
+        before = set(self.outfits)
+        self.outfits = outfits
+        self.scenes = fresh.scenes
+        self.poses = fresh.poses
+        self.modifiers = fresh.modifiers
+        self.errors = fresh.errors
+        return {"added": sorted(set(outfits) - before),
+                "removed": sorted(before - set(outfits))}
+
     def available_renderer_ids(self) -> set[str]:
         ids: set[str] = set()
         for o in self.outfits.values():
@@ -89,6 +106,7 @@ class AssetCatalog:
         if outfit is None:
             return None
         self.outfits[outfit.id] = outfit
+        self._registered[outfit.id] = outfit
         if own:
             self.own_outfit_ids.add(outfit.id)
         else:
@@ -97,6 +115,7 @@ class AssetCatalog:
 
     def unregister_outfit(self, outfit_id: str) -> None:
         self.outfits.pop(outfit_id, None)
+        self._registered.pop(outfit_id, None)
         self.own_outfit_ids.discard(outfit_id)
 
     def is_own_outfit(self, outfit_id: str) -> bool:

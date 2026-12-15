@@ -10,9 +10,56 @@ def _state_of(ctx: ToolContext) -> dict | None:
     return getattr(mem, "_session_state_ref", None) if mem is not None else None
 
 
+SLOT_KEYS = ("frame", "pose", "hands", "head", "body", "environment")
+
+
+def _takes_tags(ctx: ToolContext) -> bool:
+    client = (_state_of(ctx) or {}).get("client")
+    return bool(getattr(getattr(client, "backend", None), "draw_takes_tags", False))
+
+
+def _csv_arg(value) -> str:
+    if isinstance(value, (list, tuple)):
+        value = ", ".join(str(v) for v in value)
+    return str(value or "").strip()
+
+
+def _slots_of(args: dict) -> tuple[dict, str]:
+    slots = {k: v for k in SLOT_KEYS
+             if (v := args.get(k)) and str(v).strip()}
+    return slots, _csv_arg(args.get("remove"))
+
+
+def _guide_text(ctx: ToolContext) -> str | None:
+    state = _state_of(ctx)
+    if state is None:
+        return None
+    try:
+        import api.server as _srv
+        text = _srv.draw_guide_text(state)
+    except Exception as e:
+        print(f"[draw] справка недоступна: {type(e).__name__}: {e}")
+        return None
+    state["draw_guide_given"] = True
+    state["draw_guide_round"] = getattr(state.get("client"), "tool_round", None)
+    return text
+
+
+def _draw_guide_handler(args: dict, ctx: ToolContext) -> str:
+    text = _guide_text(ctx)
+    if text is None:
+        return ("Справку сейчас не собрать — снимок недоступен. Скажи об этом "
+                "словами, без вызова draw.")
+    return text
+
+
 def _draw_handler(args: dict, ctx: ToolContext) -> str:
     _cg = gender_of(getattr(getattr(ctx, "persona", None), "character", None))
     intent = (args.get("intent") or "").strip()
+    takes_tags = _takes_tags(ctx)
+    slots, remove = _slots_of(args) if takes_tags else ({}, "")
+    if not intent and slots:
+        intent = ", ".join(str(slots[k]).strip() for k in SLOT_KEYS if k in slots)
     if not intent:
         ref = ((_state_of(ctx) or {}).get("last_shown_image_tags") or {})
         if ref.get("tags"):
@@ -40,10 +87,27 @@ def _draw_handler(args: dict, ctx: ToolContext) -> str:
             return ("Снимок УЖЕ делается по первому вызову — повторный draw "
                     "не нужен и проигнорирован.")
 
-    ctx.pending_actions.append({
-        "kind": "image",
-        "intent": intent,
-    })
+    if takes_tags and not (_state_of(ctx) or {}).get("draw_guide_given"):
+        guide = _guide_text(ctx)
+        if guide is not None:
+            return ("Снимок ещё НЕ делается: сначала справка — по ней собери кадр "
+                    "и вызови draw ещё раз, с тегами в аргументах.\n\n" + guide)
+        slots, remove = {}, ""
+    elif takes_tags:
+        _st = _state_of(ctx) or {}
+        _round = getattr(_st.get("client"), "tool_round", None)
+        if _round is not None and _st.get("draw_guide_round") == _round:
+            return ("Снимок ещё НЕ делается: справка пришла этим же шагом, и кадр "
+                    "собран без неё. Прочитай справку, собери кадр по ней и вызови "
+                    "draw ещё раз.")
+
+    action = {"kind": "image", "intent": intent}
+    if slots:
+        action["slots"] = slots
+        action["remove"] = remove
+        if (_out := _csv_arg(args.get("out_of_frame"))):
+            action["out_of_frame"] = _out
+    ctx.pending_actions.append(action)
 
     return ("Запрос принят: снимок будет сделан и придёт в чат отдельным "
             "сообщением через ~30-60 сек — тогда ты его увидишь и ответишь "
@@ -54,7 +118,7 @@ DRAW_SCHEMA = {
     "name": "draw",
     "description": (
         "Сделать свой снимок — запечатлеть себя в моменте (где ты, что делаешь) "
-        "и отправить собеседнику. Наряд на снимке — твой текущий; сменить его "
+        "и отправить ⟪собеседнику⟫. Наряд на снимке — твой текущий; сменить его "
         "можно только через change_outfit. Снимок придёт в чат через ~30-60 сек. "
         "Делать ли снимок — решаешь ты в характере: не хочется — откажи словами, "
         "без вызова."
@@ -67,10 +131,10 @@ DRAW_SCHEMA = {
                 "description": (
                     "Конкретный ЖИВОЙ момент: где ты и что делаешь ПРЯМО СЕЙЧАС "
                     "(свободный текст на русском) — настоящее занятие, а не "
-                    "дежурная поза. Если Господин просил "
+                    "дежурная поза. Если ⟪Господин⟫ ⟪просил⟫ "
                     "определённый КАДР — впиши его теми же словами: 'крупным "
                     "планом' / 'портрет' / 'в полный рост'. Просит повторить "
-                    "картинку, которую ты показывала из интернета — так и пиши: "
+                    "картинку, которую ты ⟨показывала⟩ из интернета — так и пиши: "
                     "'в такой же позе, как на показанной картинке' (её теги "
                     "система подставит сама). Позу/сцену/настроение "
                     "система подберёт по описанию. Наряд называть не нужно — он "
@@ -84,15 +148,95 @@ DRAW_SCHEMA = {
 }
 
 
+DRAW_TAGS_SCHEMA = {
+    "name": "draw",
+    "description": (
+        "Сделать свой снимок — запечатлеть себя в моменте и отправить ⟪собеседнику⟫. "
+        "Кадр собираешь ты: danbooru-тегами по строкам (кадр, поза, руки, голова, "
+        "тело, окружение). Прямо перед снимком возьми справку draw_guide() — в ней "
+        "правила кадра, каталог тегов и твои внешность и наряд в тегах; без неё "
+        "первый вызов draw вернёт её же вместо снимка. Наряд на снимке — твой "
+        "текущий; сменить его можно только через change_outfit, снять часть — "
+        "аргументом remove; что не попало в кадр — out_of_frame. Снимок придёт в "
+        "чат через ~30-60 сек. Делать ли "
+        "снимок — решаешь ты в характере: не хочется — откажи словами, без вызова."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "intent": {
+                "type": "string",
+                "description": (
+                    "Тот же момент одной фразой по-русски — подпись к снимку: где "
+                    "ты и что делаешь. Просили определённый кадр — назови его теми "
+                    "же словами ('крупным планом', 'в полный рост')."
+                ),
+            },
+            "frame": {"type": "string",
+                      "description": "КАДР: кадр, ракурс, фокус-тег — теги через запятую."},
+            "pose": {"type": "string",
+                     "description": "ПОЗА: положение тела и ног."},
+            "hands": {"type": "string",
+                      "description": "РУКИ: что делают руки, что держат, куда положены."},
+            "head": {"type": "string",
+                     "description": "ГОЛОВА: взгляд и выражение лица."},
+            "body": {"type": "string",
+                     "description": "ТЕЛО: что поза и кадр открывают сверх обычного; "
+                                    "у обычной позы в наряде — пусто."},
+            "environment": {"type": "string",
+                            "description": "ОКРУЖЕНИЕ: мебель и предметы рядом, если "
+                                           "нужны моменту; иначе пусто."},
+            "remove": {"type": "string",
+                       "description": "Части наряда на снятие через запятую, или пусто."},
+            "out_of_frame": {"type": "string",
+                             "description": "Что из заданных внешности и одежды осталось за "
+                                            "краем кадра (надето, но не видно): теги из "
+                                            "справки через запятую, или пусто."},
+        },
+        "required": ["intent"],
+    },
+}
+
+DRAW_TAGS_SUMMARY = (
+    "draw(intent, frame, pose, hands, head, body, environment, remove, out_of_frame) — сделать "
+    "свой снимок: кадр собираешь danbooru-тегами по строкам, перед ним — справка "
+    "draw_guide(). Снимок приходит ~через минуту. Делать ли снимок — решаешь ты в "
+    "характере: не хочется — откажи словами.")
+
+
+DRAW_GUIDE_SCHEMA = {
+    "name": "draw_guide",
+    "description": (
+        "Справка перед снимком: правила кадра, каталог danbooru-тегов, твои "
+        "текущие внешность и наряд в тегах, недавние кадры. Вызывай, когда "
+        "решено делать снимок, — прямо перед draw; по ней заполняются его "
+        "аргументы. Сама ничего не снимает."
+    ),
+    "parameters": {"type": "object", "properties": {}},
+}
+
+
+DRAW_GUIDE_HELP = """draw_guide — справка перед снимком.
+
+Возвращает всё, что нужно, чтобы собрать кадр тегами в аргументах draw: правила
+кадра, строки-аргументы с примерами, каталог danbooru-тегов под текущие
+настройки, твои внешность и наряд в тегах (их трогать не нужно), недавние кадры.
+
+Порядок: решено делать снимок → draw_guide() → draw(intent, frame, pose, hands,
+head, body, environment, remove, out_of_frame). Справка действует в пределах этой реплики; к
+следующему снимку её берут заново — наряд и недавние кадры могли измениться.
+"""
+
+
 DRAW_HELP = """draw — сделать свой снимок: запечатлеть себя в моменте.
 
 Это НЕ рисование. В своём цифровом мире ты ловишь себя в кадр — какая ты
-сейчас (где находишься, что делаешь) — и отправляешь снимок собеседнику.
+сейчас (где находишься, что делаешь) — и отправляешь снимок ⟪собеседнику⟫.
 
 Аргументы:
   intent (str): конкретный живой момент — где ты и что делаешь СЕЙЧАС, на
                 естественном языке (русский ОК). Пиши как человек: настоящее
-                занятие, а не дежурная поза. Если Господин просил кадр — впиши его
+                занятие, а не дежурная поза. Если ⟪Господин⟫ ⟪просил⟫ кадр — впиши его
                 словами ('крупным планом', 'в полный рост', 'портрет').
                 Никаких danbooru-тегов и английских prompts.
 
@@ -106,7 +250,7 @@ DRAW_HELP = """draw — сделать свой снимок: запечатле
      на него отдельной репликой
 
 Когда использовать:
-  - Собеседник просит показать тебя / сфоткаться («покажись», «сфотографируйся»)
+  - ⟪Собеседник⟫ просит показать тебя / сфоткаться («покажись», «сфотографируйся»)
   - Тебе хочется поделиться снимком момента по собственному желанию
   - Что-то проще показать, чем описать словами
 
@@ -119,9 +263,9 @@ DRAW_HELP = """draw — сделать свой снимок: запечатле
 ДРУГОЙ одежде — объясни, что наряд так не сменить; для смены есть
 change_outfit (сначала переоденься, потом сделай снимок).
 
-«Как на той картинке»: если ты недавно показывала Господину картинку из
-интернета (show_image) и он просит нарисовать тебя похоже — вызывай draw с
-intent «в такой же позе, как на показанной картинке» (+ его пожелания).
+«Как на той картинке»: если ты недавно ⟨показывала⟩ ⟪Господину⟫ картинку из
+интернета (show_image) и ⟪он⟫ просит нарисовать тебя похоже — вызывай draw с
+intent «в такой же позе, как на показанной картинке» (+ ⟪его⟫ пожелания).
 Теги той картинки система подставит референсом сама, пересказывать её
 подробно не нужно. Отказываться или говорить «я её не вижу» не надо.
 
@@ -135,6 +279,20 @@ intent «в такой же позе, как на показанной карт�
 характере: не «система не позволяет» и не отказ ради отказа; открытая натура
 делится легко, сдержанная может и не захотеть на первых встречах.
 """
+
+
+DRAW_GUIDE_TOOL = Tool(
+    name="draw_guide",
+    schema=DRAW_GUIDE_SCHEMA,
+    handler=_draw_guide_handler,
+    summary=(
+        "draw_guide() — справка перед снимком: правила кадра, каталог тегов, "
+        "внешность и наряд в тегах. Вызывается прямо перед draw."
+    ),
+    help=DRAW_GUIDE_HELP,
+    tier=TIER_CONTEXTUAL,
+    capability="image_gen",
+)
 
 
 DRAW_TOOL = Tool(
@@ -152,7 +310,7 @@ DRAW_TOOL = Tool(
     capability="image_gen",
     context_needs=ContextSpec(persona=True),
     pref_theme="снимки",
-    pref_hint="как ему нравятся твои снимки/фото: кадр, поза, ракурс, фон, настроение",
+    pref_hint="как ⟪ему⟫ нравятся твои снимки/фото: кадр, поза, ракурс, фон, настроение",
     triggers=[
         "нарисуй", "нарисов", "рисов", "рисуешь", "рисунок",
         "покажи себя", "покажись", "покаж",

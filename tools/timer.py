@@ -47,7 +47,7 @@ def handle_set_timer(args: dict, ctx: ToolContext) -> str:
     if ctx.debug:
         print(f"[timer] set: «{priv(label)}» +{dur}")
     return (f"Таймер поставлен: «{label}», {dur} — когда сработает, ты дашь "
-            f"знать сама (даже посреди разговора). Отмена — cancel_reminder.")
+            f"знать ⟨сама⟩ (даже посреди разговора). Отмена — cancel_reminder.")
 
 
 SET_TIMER_TOOL = Tool(
@@ -79,7 +79,7 @@ SET_TIMER_TOOL = Tool(
         "  minutes — число минут (дробные можно: 0.5 = 30 сек; максимум 12 часов)\n"
         "  label   — о чём («курица», «стирка»)\n\n"
         "Когда сработает — в чат придёт панелька, и ты сразу прокомментируешь "
-        "сама, даже если идёт разговор. Посмотреть активные — list_reminders(); "
+        "⟨сама⟩, даже если идёт разговор. Посмотреть активные — list_reminders(); "
         "отменить — cancel_reminder.\n"
         "НЕ путай: «завтра в 15:00» / «каждый вечер» — это set_reminder."
     ),

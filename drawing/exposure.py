@@ -141,8 +141,12 @@ _BREAST_PICK_RX = re.compile(
 
 def drop_covered_picks(tags: list[str], open_regions: set[str]) -> list[str]:
     out = []
+    rear = rear_view(tags)
     for t in tags:
         low = t.strip().lower()
+        if not rear and (clothed_form(low) or partial_form(low)):
+            out.append(t)
+            continue
         need = COMPOSER_BODY_REGION.get(low) or (
             ("chest",) if _BREAST_PICK_RX.search(low) else None)
         if need is not None and not (set(need) & open_regions):
@@ -161,20 +165,32 @@ def hint_line(open_regions: set[str]) -> str:
 _TOP_UW_RX = re.compile(
     r"\bbra\b|open shirt|shirt lift|cleavage|underboob|sideboob|(?<!partially )unbuttoned"
     r"|shirt pull|dress pull|kimono pull|clothes down|sweater lift|open robe"
-    r"|open clothes|unzipped|clothes aside|clothing aside|clothes lift")
+    r"|open clothes|unzipped|clothes aside|clothing aside|clothes lift"
+    r"|downblouse|no shirt")
 _TOP_BARE_RX = re.compile(
     r"\b(?:topless|nipples?|areolae?)\b|breasts out|bra pull|breast slip"
     r"|nipple slip|areola slip|one breast out")
 _BOT_UW_RX = re.compile(
     r"\b(?:pant(?:y|ies)|thong)\b|skirt lift|dress lift|garter"
     r"|no pants|pants pull|pantyhose pull|shorts pull|skirt pull|open skirt"
-    r"|open pants|open shorts|skirt around one leg")
+    r"|open pants|open shorts|skirt around one leg|pantyshot|upskirt")
 _BOT_BARE_RX = re.compile(
-    r"\b(?:bottomless|pussy|anus|vaginal|anal)\b|panties aside|leotard aside")
+    r"\b(?:bottomless|pussy|anus|vaginal|anal|clitoris|vulva|labia)\b"
+    r"|panties aside|leotard aside|cleft of venus|mons pubis|fat mons")
 _BOTH_UW_RX = re.compile(
     r"\b(?:underwear|lingerie|babydoll|negligee|nightgown|chemise|undressing"
     r"|removing clothes)\b")
-_PEEK = frozenset({"bra peek", "panty peek"})
+_BOT_BARE_MALE_RX = re.compile(
+    r"\b(?:penis|testicles|erection|foreskin|phimosis|precum)\b")
+_NOT_BARE_MALE_RX = re.compile(
+    r"^(?:tucked penis|invisible penis|penis shadow|penis focus|penis awe"
+    r"|no testicles|penis in panties|penis size difference)$"
+    r"|under another's clothes$|another's (?:penis|testicles)"
+    r"|^(?:looking at|licking|kissing|smelling|disembodied|surrounded by) "
+    r"|^penis (?:on|over) ")
+_BOT_UW_MALE_RX = re.compile(
+    r"\b(?:male underwear|boxers|boxer briefs|jockstrap)\b|(?<!swim )\bbriefs\b")
+_PEEK = frozenset({"bra peek", "panty peek", "male underwear peek"})
 _REM_TOP_RX = re.compile(r"\b(?:shirt|blouse|sweater|top|hoodie)\b")
 _REM_BOT_RX = re.compile(r"\b(?:skirt|pants|shorts|jeans|trousers|hakama)\b")
 _REM_ONEPIECE_RX = re.compile(
@@ -196,35 +212,138 @@ def _norm_set(tags) -> set[str]:
     return {t.strip().lower().replace("_", " ") for t in (tags or ()) if t}
 
 
-def _signals(tags, remove) -> tuple[bool, bool, bool, bool, bool, bool]:
-    tag_blob = ", ".join(t for t in (tags or ()) if t).lower()
+_CLOTHED_RX = re.compile(
+    r"^covered (?:nipples|pussy|anus|clitoris|penis|testicles)$"
+    r"|^(?:spread pussy|erection) under clothes$")
+_NOT_BARE_RX = re.compile(
+    r"pussy juice|(?:through|under) clothes$|^censored |^no (?:nipples|pussy)$"
+    r"|^pussy focus$")
+_PARTIAL_RX = re.compile(
+    r"^(?:areola|nipple|clitoris) slip$"
+    r"|^(?:pussy|anus|penis|testicle|pubic hair|ass) peek$|^partially visible vulva$")
+_HIDDEN_TOP_RX = re.compile(
+    r"^covering (?:breasts|nipples|one breast|chest|privates)$|^nude cover$"
+    r"|^(?:bandaids|tape|ofuda|chocolate) on nipples$")
+_HIDDEN_BOT_RX = re.compile(
+    r"^covering (?:crotch|privates)$|^nude cover$|^(?:bandaid|ofuda) on pussy$")
+_NOT_WORN_RX = re.compile(
+    r"^(?:unworn|holding|removing|presenting removed) (?:\w+ )?(?:bra|panties|thong|underwear)$"
+    r"|^(?:panties|bra) (?:on head|in mouth|on penis)$|^panties cat's cradle$")
+_NOT_UNDERWEAR_RX = re.compile(
+    r"^(?:arm|sleeve|neck|ankle|legwear|single legwear|frilled) garter$"
+    r"|^weapon in garters$|\(style\)$|^thong (?:bikini|leotard)$|^one-piece thong$"
+    r"|^toe cleavage$|^bikini bottom only$")
+_SWIM_THONG_RX = re.compile(
+    r"\b(?:bikini|swimsuit)\b|\bleotard$|^one-piece thong$|^rei no himo$"
+    r"|\bmale swimwear$|^swim (?:briefs|trunks)$"
+    r"|^naked (?:apron|shirt|towel|ribbon|sheet|jacket|sweater|bandage|coat|cape"
+    r"|kimono|hoodie|overalls|scarf|cloak|tabard|capelet|dress|robe|suspenders)$")
+_NO_BRA = frozenset({"no bra", "no underwear"})
+_NO_PANTIES = frozenset({"no panties", "no underwear", "no male underwear"})
+_STRONG_TOP_RX = re.compile(
+    r"shirt lift|sweater lift|clothes lift|clothes down|shirt pull|dress pull|kimono pull"
+    r"|downblouse|no shirt")
+_STRONG_BOT_RX = re.compile(
+    r"skirt lift|dress lift|no pants|pants pull|pantyhose pull|shorts pull|skirt pull"
+    r"|open skirt|open pants|open shorts|skirt around one leg|pantyshot|upskirt")
+
+
+def partial_form(tag: str) -> bool:
+    return bool(_PARTIAL_RX.search((tag or "").strip().lower().replace("_", " ")))
+
+
+def clothed_form(tag: str) -> bool:
+    return bool(_CLOTHED_RX.search((tag or "").strip().lower().replace("_", " ")))
+
+
+def _seen(tags) -> list[str]:
+    out = []
+    for t in (tags or ()):
+        low = (t or "").strip().lower().replace("_", " ")
+        if low and not _CLOTHED_RX.search(low):
+            out.append(low)
+    return out
+
+
+def hidden_zones(tags) -> set[str]:
+    seen = _seen(tags)
+    z: set[str] = set()
+    if any(_HIDDEN_TOP_RX.search(t) for t in seen):
+        z.add("top")
+    if any(_HIDDEN_BOT_RX.search(t) for t in seen):
+        z.add("bottom")
+    return z
+
+
+def _no_underwear(tags) -> set[str]:
+    seen = _seen(tags)
+    tset = set(seen)
+    out = ({"top"} if tset & _NO_BRA else set()) | ({"bottom"} if tset & _NO_PANTIES else set())
+    if any(_SWIM_THONG_RX.search(t) for t in seen):
+        out |= {"top", "bottom"}
+    return out
+
+
+def _signals(tags, remove, male: bool = False
+             ) -> tuple[bool, bool, bool, bool, bool, bool]:
+    seen = _seen(tags)
+    tset = set(seen)
+    hidden = hidden_zones(tags)
+    none = _no_underwear(tags)
+    uw_blob = ", ".join(t for t in seen
+                        if t not in _NO_BRA and t not in _NO_PANTIES
+                        and not _NOT_WORN_RX.search(t) and not _NOT_UNDERWEAR_RX.search(t))
+    bare_blob = ", ".join(t for t in seen
+                          if not _NOT_BARE_RX.search(t) and not _PARTIAL_RX.search(t)
+                          and not _HIDDEN_TOP_RX.search(t)
+                          and not _HIDDEN_BOT_RX.search(t))
     rem_blob = ", ".join(r for r in (remove or ()) if r).lower().replace("dress shirt", "shirt")
-    nude = bool(_norm_set(tags) & _FULLY_NUDE)
-    both = bool(_BOTH_UW_RX.search(tag_blob))
+    nude = bool(tset & _FULLY_NUDE)
+    male_uw = False
+    if male:
+        uw_seen = [t for t in uw_blob.split(", ") if t]
+        male_uw = any(_BOT_UW_MALE_RX.search(t) for t in uw_seen)
+        uw_blob = ", ".join(t for t in uw_seen if not _BOT_UW_MALE_RX.search(t))
+    both = bool(_BOTH_UW_RX.search(uw_blob))
     one_off = bool(_REM_ONEPIECE_RX.search(rem_blob)
                    or _norm_set(remove) & _REM_OUTFIT_NAMES)
     torso_off = one_off or bool(_REM_TOP_RX.search(rem_blob))
     legs_off = one_off or bool(_REM_BOT_RX.search(rem_blob))
-    top_uw = both or torso_off or bool(_TOP_UW_RX.search(tag_blob))
-    bot_uw = both or legs_off or bool(_BOT_UW_RX.search(tag_blob))
-    top_bare = nude or bool(_TOP_BARE_RX.search(tag_blob) or _REM_BRA_RX.search(rem_blob))
-    bot_bare = nude or bool(_BOT_BARE_RX.search(tag_blob)
-                            or _REM_PANTIES_RX.search(rem_blob))
+    top_uw = both or torso_off or bool(_TOP_UW_RX.search(uw_blob))
+    bot_uw = both or legs_off or male_uw or bool(_BOT_UW_RX.search(uw_blob))
+    top_bare = (nude or "top" in hidden
+                or bool(_TOP_BARE_RX.search(bare_blob) or _REM_BRA_RX.search(rem_blob)))
+    bot_bare = (nude or "bottom" in hidden
+                or bool(_BOT_BARE_RX.search(bare_blob) or _REM_PANTIES_RX.search(rem_blob)))
+    if male and not bot_bare:
+        bot_bare = any(_BOT_BARE_MALE_RX.search(t)
+                       for t in bare_blob.split(", ")
+                       if t and not _NOT_BARE_MALE_RX.search(t))
+    if male:
+        top_bare, top_uw = top_bare or top_uw, False
+    if "top" in none:
+        top_bare = top_bare or both or torso_off or bool(_STRONG_TOP_RX.search(uw_blob))
+        top_uw = False
+    if "bottom" in none:
+        bot_bare = bot_bare or both or legs_off or bool(_STRONG_BOT_RX.search(uw_blob))
+        bot_uw = False
     return top_uw, bot_uw, top_bare, bot_bare, torso_off, legs_off
 
 
-def intimate_state(tags, remove=()) -> dict[str, str]:
-    top_uw, bot_uw, top_bare, bot_bare, _, _ = _signals(tags, remove)
+def intimate_state(tags, remove=(), male: bool = False) -> dict[str, str]:
+    top_uw, bot_uw, top_bare, bot_bare, _, _ = _signals(tags, remove, male)
     return {"top": "bare" if top_bare else "underwear" if top_uw else "covered",
             "bottom": "bare" if bot_bare else "underwear" if bot_uw else "covered"}
 
 
-def bare_zones(tags, remove=()) -> set[str]:
-    st = intimate_state(tags, remove)
-    return {z for z, s in st.items() if s == "bare"}
+def bare_zones(tags, remove=(), male: bool = False) -> set[str]:
+    st = intimate_state(tags, remove, male)
+    return {z for z, s in st.items() if s == "bare"} - hidden_zones(tags)
 
 
-def underwear_zones(tags, remove=()) -> set[str]:
+def underwear_zones(tags, remove=(), male: bool = False) -> set[str]:
+    if male:
+        return _underwear_zones_male(tags, remove)
     top_uw, bot_uw, top_bare, bot_bare, _, _ = _signals(tags, remove)
     tset = _norm_set(tags)
     bot_uw = bot_uw or bool(tset & _FRAME_BOT)
@@ -233,23 +352,39 @@ def underwear_zones(tags, remove=()) -> set[str]:
         z.add("top")
     if bot_uw and not bot_bare:
         z.add("bottom")
-    if z or top_bare or bot_bare:
+    if (z or top_bare or bot_bare or _no_underwear(tags)
+            or any(_PARTIAL_RX.search(t) for t in _seen(tags))):
         return z
     if tset & _FRAME_TOP:
         return {"top"}
     return {"top", "bottom"}
 
 
+def _underwear_zones_male(tags, remove=()) -> set[str]:
+    _top_uw, bot_uw, top_bare, bot_bare, _, _ = _signals(tags, remove, True)
+    tset = _norm_set(tags)
+    bot_uw = bot_uw or bool(tset & _FRAME_BOT)
+    if bot_bare:
+        return set()
+    if bot_uw:
+        return {"bottom"}
+    if (top_bare or _top_uw or _no_underwear(tags)
+            or any(_PARTIAL_RX.search(t) for t in _seen(tags))
+            or tset & _FRAME_TOP):
+        return set()
+    return {"bottom"}
+
+
 _CARRY_STATE = frozenset({"nude", "completely nude", "underwear only", "topless female",
                           "topless male", "bottomless", "no bra", "no panties"})
 
 
-def snapshot_state(tags, remove=()) -> dict | None:
+def snapshot_state(tags, remove=(), male: bool = False) -> dict | None:
     from services.self_styling import underwear_item_zone
     tags = [t for t in (tags or ()) if t]
     tset = _norm_set(tags)
     remove = [r for r in (remove or ()) if r]
-    *_, torso_off, legs_off = _signals(tags, remove)
+    *_, torso_off, legs_off = _signals(tags, remove, male)
     carry = [t for t in tags if t.strip().lower() in _CARRY_STATE
              or underwear_item_zone(t) is not None or t.strip().lower() == "lingerie"]
     if tset & _FULLY_NUDE:
@@ -295,14 +430,20 @@ def strip_for_underwear(outfit_tags) -> list[str]:
     return out
 
 
-def frame_open(outfit: str, tags=(), remove=(), *, outfit_gone: bool = False) -> set[str]:
-    tags = [t for t in (tags or ()) if t and _norm_set([t]).isdisjoint(_PEEK)]
+def frame_open(outfit: str, tags=(), remove=(), *, outfit_gone: bool = False,
+               male: bool = False) -> set[str]:
+    tags = [t for t in (tags or ()) if t and _norm_set([t]).isdisjoint(_PEEK)
+            and not clothed_form(t)]
     tset = _norm_set(tags)
     if outfit_gone or tset & _FULLY_NUDE:
         out = set(REGIONS) | {"hips"}
     else:
-        out = exposed(outfit, ", ".join(tags))
-        top_uw, bot_uw, top_bare, bot_bare, torso_off, legs_off = _signals(tags, remove)
+        skin = [t for t in tags
+                if (low := t.strip().lower().replace("_", " ")) not in _NO_BRA
+                and low not in _NO_PANTIES and not _NOT_WORN_RX.search(low)]
+        out = exposed(outfit, ", ".join(skin))
+        top_uw, bot_uw, top_bare, bot_bare, torso_off, legs_off = _signals(
+            tags, remove, male)
         if torso_off:
             out |= _TORSO
         if legs_off:

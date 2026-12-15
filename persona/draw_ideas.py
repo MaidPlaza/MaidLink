@@ -54,7 +54,8 @@ def load_ideas(content_dir: Path | None = None, force_reload: bool = False) -> l
                         "tags": [str(t) for t in it.get("tags") or [] if t],
                         "level": int(it.get("level") or (0 if str(
                             it.get("rating") or default_rating) == "sfw" else 1)),
-                        "contact": str(it.get("contact") or "")}
+                        "contact": str(it.get("contact") or ""),
+                        "gender": str(it.get("gender") or "")}
     ideas = list(merged.values())
     _cache[key] = ideas
     return ideas
@@ -86,7 +87,8 @@ _ASK_LEVELS = (
                    r"|удовлетвор\w* себя|доведи себя|пальц\w* между ног")),
     (5, re.compile(r"разведи ноги|раздвинь|ноги (?:шире|врозь)|во всей красе"
                    r"|как никому|покажи вс[её]\b|самое откровенн")),
-    (4, re.compile(r"без (?:одежды|всего)|\bголая|\bголой|голышом|обнаж|разденься|догола"
+    (4, re.compile(r"без (?:одежды|всего)|\bголая|\bголой|\bголый\b|\bголым\b|голышом"
+                   r"|обнаж|разденься|догола"
                    r"|нагишом|совсем без")),
     (3, re.compile(r"топлес|без лифчика|без трусиков|покажи грудь|сними верх|сними лифчик")),
     (2, re.compile(r"(?<!постельн)(?<!постельное )\bбель[еяю]|трусик|лифчик|кружевн|пеньюар")),
@@ -121,8 +123,10 @@ def sample_ideas(n: int = IDEAS_PER_HINT, *, max_rating: str = "sfw", explicit: 
                  rng: random.Random | None = None, ideas: list[dict] | None = None,
                  remember: bool = True, marks: dict | None = None,
                  recent_tags=(), ladder: tuple[int, int] | None = None,
-                 contact_ok: bool = False) -> list[str]:
+                 contact_ok: bool = False, gender: str = "") -> list[str]:
     allp = ideas if ideas is not None else load_ideas()
+    own = "male" if gender == "male" else "female"
+    allp = [i for i in allp if (i.get("gender") or own) == own]
     pool = []
     if explicit and max_rating != "sfw":
         pool = [i for i in allp if i["rating"] != "sfw"

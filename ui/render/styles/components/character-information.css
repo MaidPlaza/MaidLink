@@ -691,11 +691,117 @@
   border-radius: var(--chat-character-information-traits-trait-special-border-radius);
   padding-right: var(--chat-character-information-traits-trait-padding-left);
 }
+.character-trait.is-strength.is-special {
+  border-left: var(--chat-character-information-trait-special-strength-border-left);
+  background: var(--chat-character-information-trait-special-strength-background);
+  border-radius: var(--chat-character-information-trait-special-border-radius);
+  padding-right: var(--chat-character-information-trait-special-padding-right);
+}
+.character-trait.is-vulnerability.is-special {
+  border-left: var(--chat-character-information-trait-special-vulnerability-border-left);
+  background: var(--chat-character-information-trait-special-vulnerability-background);
+  border-radius: var(--chat-character-information-trait-special-border-radius);
+  padding-right: var(--chat-character-information-trait-special-padding-right);
+}
+.character-trait.is-excess { border-left: var(--chat-character-information-trait-excess-border-left); }
 .character-trait-kind { text-transform: uppercase; }
+.character-trait-struck {
+  margin-top: var(--chat-character-information-struck-margin-top);
+  font-family: var(--chat-character-information-struck-font);
+  font-size: var(--chat-character-information-struck-font-size);
+  letter-spacing: var(--chat-character-information-struck-letter-spacing);
+  text-transform: uppercase;
+  opacity: var(--chat-character-information-struck-opacity);
+  color: var(--chat-character-information-struck-vulnerability-color);
+}
+.character-trait.is-strength .character-trait-struck {
+  color: var(--chat-character-information-struck-strength-color);
+}
 .character-trait-source {
   font-family: var(--chat-character-information-traits-trait-source-font);
   font-size: var(--chat-character-information-traits-trait-source-font-size);
   opacity: var(--chat-character-information-traits-trait-source-opacity);
+  color: var(--chat-character-information-header-text-font-color);
+}
+.character-trait-hook {
+  margin-top: var(--chat-character-information-hook-margin-top);
+  font-family: var(--chat-character-information-hook-font);
+  font-size: var(--chat-character-information-hook-font-size);
+  opacity: var(--chat-character-information-hook-opacity);
+  color: var(--chat-character-information-header-text-font-color);
+}
+.character-trait-hook-label {
+  margin-right: var(--chat-character-information-hook-label-margin-right);
+  font-family: var(--chat-character-information-hook-label-font);
+  font-size: var(--chat-character-information-hook-label-font-size);
+  letter-spacing: var(--chat-character-information-hook-label-letter-spacing);
+  text-transform: uppercase;
+  opacity: var(--chat-character-information-hook-label-opacity);
+}
+.character-emerging-note {
+  font-family: var(--chat-character-information-emerging-note-font);
+  font-size: var(--chat-character-information-emerging-note-font-size);
+  opacity: var(--chat-character-information-emerging-note-opacity);
+  color: var(--chat-character-information-header-text-font-color);
+}
+.character-emerging-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.character-emerging {
+  padding-left: var(--chat-character-information-emerging-item-padding-left);
+  border-left: var(--chat-character-information-emerging-item-border-left);
+}
+.character-emerging.is-special {
+  border-left: var(--chat-character-information-emerging-item-special-border-left);
+}
+.character-emerging.is-strength { border-left: var(--chat-character-information-emerging-kinds-strength-item-border-left); }
+.character-emerging.is-strength.is-special { border-left: var(--chat-character-information-emerging-kinds-strength-item-special-border-left); }
+.character-emerging.is-vulnerability { border-left: var(--chat-character-information-emerging-kinds-vulnerability-item-border-left); }
+.character-emerging.is-vulnerability.is-special { border-left: var(--chat-character-information-emerging-kinds-vulnerability-item-special-border-left); }
+.character-emerging.is-strength .character-emerging-pip { border: var(--chat-character-information-emerging-kinds-strength-pip-border); }
+.character-emerging.is-strength .character-emerging-pip.is-filled { background: var(--chat-character-information-emerging-kinds-strength-pip-background-filled); }
+.character-emerging.is-vulnerability .character-emerging-pip { border: var(--chat-character-information-emerging-kinds-vulnerability-pip-border); }
+.character-emerging.is-vulnerability .character-emerging-pip.is-filled { background: var(--chat-character-information-emerging-kinds-vulnerability-pip-background-filled); }
+.character-emerging-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+}
+.character-emerging-text {
+  font-family: var(--chat-character-information-emerging-text-font);
+  font-size: var(--chat-character-information-emerging-text-font-size);
+  font-weight: var(--chat-character-information-emerging-text-font-weight);
+  opacity: var(--chat-character-information-emerging-text-opacity);
+  color: var(--chat-character-information-header-text-font-color);
+}
+.character-emerging-progress {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.character-emerging-pips {
+  display: inline-flex;
+  gap: var(--chat-character-information-emerging-pips-gap);
+}
+.character-emerging-pip {
+  width: var(--chat-character-information-emerging-pip-size);
+  height: var(--chat-character-information-emerging-pip-size);
+  box-sizing: border-box;
+  border-radius: var(--chat-character-information-emerging-pip-border-radius);
+  border: var(--chat-character-information-emerging-pip-border);
+  background: var(--chat-character-information-emerging-pip-background);
+}
+.character-emerging-pip.is-filled {
+  background: var(--chat-character-information-emerging-pip-background-filled);
+}
+.character-emerging-count {
+  font-family: var(--chat-character-information-emerging-count-font);
+  font-size: var(--chat-character-information-emerging-count-font-size);
+  opacity: var(--chat-character-information-emerging-count-opacity);
   color: var(--chat-character-information-header-text-font-color);
 }
 

@@ -4,7 +4,7 @@ import json
 import time
 from pathlib import Path
 
-TERMS_VERSION = "2026-10-24"
+TERMS_VERSION = "2026-12-06"
 AGREEMENT_FILE = "agreement.json"
 
 

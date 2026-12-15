@@ -33,7 +33,7 @@ def handle_upsert_entity(args: dict, ctx: ToolContext) -> str:
 
     if entity_type not in _ALLOWED:
         return (f"Нужен entity_type: одно из {', '.join(_ALLOWED)}. "
-                "Для профиля Господина используй set_location и подобные.")
+                "Для профиля ⟪Господина|Госпожи⟫ используй set_location и подобные.")
     if not name:
         return "Нужно имя сущности — параметр `name` пустой."
 

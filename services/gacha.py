@@ -39,9 +39,10 @@ LEGENDARY = frozenset({
     "pearl thong", "nipple chain",
     "latex set", "fur set", "o-ring set",
     "wedding ring", "laurel crown", "diadem", "masquerade mask", "fox mask",
-    "head chain", "jewel butt plug", "chastity belt",
+    "head chain", "jewel butt plug", "chastity belt", "chastity cage",
 })
 RARE = frozenset({
+    "pocket watch", "aiguillette",
     "crown braid", "braided bun", "donut hair bun", "cone hair bun",
     "folded ponytail", "rope braid", "french braid", "braided ponytail",
     "half up braid", "hair rings", "split ponytail", "uneven twintails",
@@ -162,6 +163,8 @@ LABELS_RU: dict[str, str] = {
     "lingerie": "комплект белья", "babydoll": "бэбидолл",
     "camisole": "камисоль", "negligee": "неглиже",
     "garter belt": "пояс для чулок", "garter straps": "подвязки",
+    "male underwear": "простое бельё", "boxers": "боксеры", "briefs": "брифы",
+    "boxer briefs": "боксеры-брифы", "jockstrap": "джокстрап",
     "lace set": "кружевной комплект", "satin set": "атласный комплект",
     "latex set": "латексный комплект", "fur set": "меховой комплект",
     "see-through set": "прозрачный комплект", "bow set": "комплект с бантиками",
@@ -276,11 +279,17 @@ LABELS_RU: dict[str, str] = {
     "padlocked collar": "ошейник с замком", "leash": "поводок", "cuffs": "наручи",
     "handcuffs": "наручники", "shackles": "кандалы", "shibari": "шибари",
     "crotch rope": "верёвка между ног", "chastity belt": "пояс верности",
+    "chastity cage": "клетка верности",
     "nipple clamps": "зажимы на сосках", "remote control vibrator": "вибратор с пультом",
     "egg vibrator": "вибро-яйцо", "vibrator under clothes": "вибратор под одеждой",
     "vibrator under panties": "вибратор под бельём", "butt plug": "анальная пробка",
     "jewel butt plug": "пробка с камнем", "anal tail": "хвост-пробка",
     "cock ring": "эрекционное кольцо",
+    "pocket watch": "карманные часы", "lapel pin": "булавка на лацкане",
+    "tie clip": "зажим для галстука", "aiguillette": "аксельбант",
+    "suspenders": "подтяжки", "boutonniere": "бутоньерка",
+    "wallet chain": "цепочка от бумажника",
+    "sleeve garter": "подвязка на рукаве",
 }
 
 
@@ -1080,7 +1089,7 @@ _ANGLES = (
     "сама вещь: как это будет смотреться на тебе и идёт ли тебе вообще",
     "везение: насколько это удача или так себе — с учётом редкости и того, "
     "что выпадало раньше",
-    "рука собеседника: как ему сегодня везёт с билетами — поддразни или "
+    "рука ⟪собеседника|собеседницы⟫: как ⟪ему⟫ сегодня везёт с билетами — поддразни или "
     "отметь",
     "план: когда и с чем это надеть — или почему пока не станешь",
     "сравнение с тем, что у тебя уже есть, и чего в образе не хватает",

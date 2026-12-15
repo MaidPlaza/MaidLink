@@ -395,11 +395,11 @@ class MemoryRecord:
             rel = relative_time(self.created_at)
             abs_t = absolute_time(self.created_at)
             time_labels = {
-                "сущность": "Впервые узнала",
+                "сущность": "Впервые ⟨узнала⟩",
                 "событие": "Когда произошло",
-                "событие_план": "Когда создала запись",
-                "предпочтение": "Когда узнала",
-                "рефлексия": "Когда записала",
+                "событие_план": "Когда ⟨создала⟩ запись",
+                "предпочтение": "Когда ⟨узнала⟩",
+                "рефлексия": "Когда ⟨записала⟩",
             }
             label = time_labels.get(self.type, "")
             if label:
@@ -1143,7 +1143,50 @@ class UnifiedMemory:
     def get_tools(self, query: str = "", query_embedding=None) -> list[dict]:
         reg = self._ensure_registry()
         active = reg.select_active(query=query or "", query_embedding=query_embedding)
-        return reg.schemas_for(active)
+        schemas = reg.schemas_for(active)
+        hidden, overrides = self.family_tools()
+        out = []
+        for sch in schemas:
+            name = (sch.get("function") or {}).get("name")
+            if name in hidden:
+                continue
+            if name in overrides:
+                sch = {"type": "function", "function": overrides[name]}
+            out.append(sch)
+        return out
+
+    def family_tools(self) -> tuple[frozenset, dict]:
+        from tools.draw import DRAW_TAGS_SCHEMA
+        from tools.web_tools import WEB_LINKS_SCHEMAS
+        backend = getattr(self._client, "backend", None)
+        hidden: set[str] = set()
+        overrides: dict[str, dict] = {}
+        if getattr(backend, "draw_takes_tags", False):
+            overrides["draw"] = DRAW_TAGS_SCHEMA
+        else:
+            hidden.add("draw_guide")
+        if getattr(backend, "reads_web_pages", False):
+            overrides.update(WEB_LINKS_SCHEMAS)
+        else:
+            hidden.update(("read_url", "api_request", "view_image"))
+        if not getattr(backend, "has_room", False):
+            from tools.room_tools import ROOM_TOOL_NAMES
+            hidden.update(ROOM_TOOL_NAMES)
+        if not getattr(backend, "self_wake", False):
+            from tools.wake import WAKE_TOOL_NAMES
+            hidden.update(WAKE_TOOL_NAMES)
+        return frozenset(hidden), overrides
+
+    def family_summaries(self) -> dict[str, str]:
+        from tools.draw import DRAW_TAGS_SUMMARY
+        from tools.web_tools import WEB_LINKS_SUMMARIES
+        backend = getattr(self._client, "backend", None)
+        out: dict[str, str] = {}
+        if getattr(backend, "draw_takes_tags", False):
+            out["draw"] = DRAW_TAGS_SUMMARY
+        if getattr(backend, "reads_web_pages", False):
+            out.update(WEB_LINKS_SUMMARIES)
+        return out
 
     def get_tool_preferences(self, tool_name: str) -> list[str]:
         try:
@@ -1182,6 +1225,13 @@ class UnifiedMemory:
 
     def handle_tool_call(self, tool_name: str, arguments: dict) -> str | None:
         reg = self._ensure_registry()
+        if tool_name in self.family_tools()[0]:
+            return (f"Инструмент «{tool_name}» не найден. Вызови get_help() "
+                    f"для списка.")
+        from tools.room_tools import web_gate
+        refusal = web_gate(self, tool_name, arguments or {})
+        if refusal:
+            return refusal
         return reg.handle(tool_name, arguments or {}, self._build_tool_context())
 
     def add_record(self, type: str, title: str, details: dict,
@@ -1235,7 +1285,7 @@ class UnifiedMemory:
         "  {{\"type\": \"сущность\", \"title\": \"Аня\", \"details\": {{\"связь\": \"сестра пользователя\", \"откуда\": \"Москва\"}}}},\n"
         "  {{\"type\": \"сущность\", \"title\": \"Москва\", \"details\": {{\"что\": \"город\", \"связь\": \"откуда приехала Аня\"}}}}\n"
         "]}}\n\n"
-        "Пользователь: 'Вчера ходил в новое кафе рядом с офисом'\n"
+        "Пользователь: 'Вчера ⟪ходил⟫ в новое кафе рядом с офисом'\n"
         "→ {{\"items\": [\n"
         "  {{\"type\": \"сущность\", \"title\": \"Кафе рядом с офисом\", \"details\": {{\"что\": \"заведение\", \"связь\": \"новое место пользователя\"}}}},\n"
         "  {{\"type\": \"событие\", \"title\": \"Поход в новое кафе\", \"details\": {{\"когда\": \"вчера\"}}}}\n"
@@ -1300,7 +1350,8 @@ class UnifiedMemory:
         import re
         known_names = {r.title.lower() for r in self.records}
         skip_words = {
-            "господин", "господи", "привет", "здравствуй", "здравствуйте",
+            "господин", "господи", "госпожа", "хозяйка",
+            "привет", "здравствуй", "здравствуйте",
             "пожалуйста", "спасибо", "извини", "извините", "ладно", "хорошо",
             "кстати", "конечно", "наверное", "возможно", "может", "кажется",
             "сегодня", "вчера", "завтра", "потом", "сейчас",
@@ -1596,7 +1647,10 @@ class UnifiedMemory:
         data = _parse_llm_json(resp, debug=self.debug)
         if not isinstance(data, dict):
             return 0
-        new = [str(r).strip() for r in (data.get("rules") or []) if str(r).strip()]
+        return self.apply_user_rules(data.get("rules"))
+
+    def apply_user_rules(self, rules) -> int:
+        new = [str(r).strip() for r in (rules or []) if str(r).strip()]
         if not new:
             return 0
         existing = list((self.get_user_profile() or {}).get("rules") or [])
@@ -1615,16 +1669,7 @@ class UnifiedMemory:
         from memory.conversation import tail_by_tokens
         convo = format_dialogue(tail_by_tokens(messages, EXTRACT_TOKEN_BUDGET),
                                 honorific or "Господин", char_name or "")
-        routes = self._ensure_registry().pref_theme_routes()
-        tool_themes = ""
-        if routes:
-            rlines = [f'- если это про {hint} — scope="тема", target="{theme}".'
-                      for theme, hint in routes]
-            tool_themes = ("Привязка к инструментам (используй ИМЕННО эти target):\n"
-                           + "\n".join(rlines))
-        system = PREFERENCES_ROUTED_PROMPT.format(
-            char_name=char_name or "персонаж", honorific=honorific or "Господин",
-            tool_themes=tool_themes)
+        system = self.preferences_prompt(char_name, honorific)
         try:
             resp = self._client.chat(
                 messages=[{"role": "user", "content": convo}],
@@ -1636,6 +1681,19 @@ class UnifiedMemory:
         if not isinstance(data, dict):
             return res
         return self._apply_preference_items(data.get("preferences") or [])
+
+    def preferences_prompt(self, char_name: str = "", honorific: str = "") -> str:
+        from prompts.reflection import PREFERENCES_ROUTED_PROMPT
+        routes = self._ensure_registry().pref_theme_routes()
+        tool_themes = ""
+        if routes:
+            rlines = [f'- если это про {hint} — scope="тема", target="{theme}".'
+                      for theme, hint in routes]
+            tool_themes = ("Привязка к инструментам (используй ИМЕННО эти target):\n"
+                           + "\n".join(rlines))
+        return PREFERENCES_ROUTED_PROMPT.format(
+            char_name=char_name or "персонаж", honorific=honorific or "Господин",
+            tool_themes=tool_themes)
 
     def _apply_preference_items(self, items) -> dict:
         res = {"general": 0, "entity": 0, "topic": 0}

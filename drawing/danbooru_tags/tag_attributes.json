@@ -2957,6 +2957,83 @@
     },
     "legs together": {
       "zone": "cowboy"
+    },
+    "lapel pin": {
+      "zone": "upper_body"
+    },
+    "tie clip": {
+      "zone": "upper_body"
+    },
+    "aiguillette": {
+      "zone": "upper_body"
+    },
+    "suspenders": {
+      "zone": "upper_body"
+    },
+    "boutonniere": {
+      "zone": "upper_body"
+    },
+    "sleeve garter": {
+      "zone": "upper_body"
+    },
+    "wallet chain": {
+      "zone": "cowboy"
+    },
+    "male underwear": {
+      "zone": "cowboy",
+      "rating": "nsfw"
+    },
+    "boxers": {
+      "zone": "cowboy",
+      "rating": "nsfw"
+    },
+    "briefs": {
+      "zone": "cowboy",
+      "rating": "nsfw"
+    },
+    "boxer briefs": {
+      "zone": "cowboy",
+      "rating": "nsfw"
+    },
+    "jockstrap": {
+      "zone": "cowboy",
+      "rating": "nsfw"
+    },
+    "male underwear peek": {
+      "zone": "cowboy",
+      "rating": "nsfw"
+    },
+    "male underwear pull": {
+      "zone": "cowboy",
+      "rating": "nsfw"
+    },
+    "black male underwear": {
+      "zone": "cowboy",
+      "rating": "nsfw"
+    },
+    "white male underwear": {
+      "zone": "cowboy",
+      "rating": "nsfw"
+    },
+    "red male underwear": {
+      "zone": "cowboy",
+      "rating": "nsfw"
+    },
+    "blue male underwear": {
+      "zone": "cowboy",
+      "rating": "nsfw"
+    },
+    "grey male underwear": {
+      "zone": "cowboy",
+      "rating": "nsfw"
+    },
+    "open fly": {
+      "zone": "cowboy",
+      "rating": "nsfw"
+    },
+    "no male underwear": {
+      "zone": "cowboy",
+      "rating": "nsfw"
     }
   }
 }

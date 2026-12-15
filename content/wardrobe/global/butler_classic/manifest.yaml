@@ -1,0 +1,38 @@
+costume_format_version: 1
+
+id: "butler_classic"
+name: "Классическая форма дворецкого"
+author: "MaidLink"
+license: "official"
+created_at: "2026-12-07"
+
+tags:
+  - "формальный"
+  - "рабочий"
+  - "закрытый"
+  - "дворецкий"
+
+rating: "sfw"
+pairs: ["m4*"]
+required_tier: "estranged"
+
+character_restrictions:
+  required_archetypes: []
+  block_list: []
+
+compatibility:
+  scenes:
+    - "indoor"
+    - "kitchen"
+    - "living_room"
+    - "library"
+  blocks:
+    - "beach"
+    - "pool"
+
+renderer_prompts:
+  sdxl:
+    positive: "butler, tailcoat, black jacket, long sleeves, white shirt, collared shirt, black vest, black necktie, white gloves, black pants"
+    negative: "maid, dress, apron, skirt, casual, shorts, short sleeves, open shirt, topless male"
+
+preview: "preview.png"

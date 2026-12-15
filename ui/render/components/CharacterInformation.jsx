@@ -4,6 +4,7 @@ import { peekCharacterInfo, warmCharacterInfo } from '@/lib/characterInfo'
 import { useUIStructure, avatarFrameSvg, loreFrameSvg, loreFrameStroke } from '@/lib/uiStructure'
 import avatarMira from '../../assets/avatars/avatar_mira.png'
 import ProtectionSettings from './settings/ProtectionSettings'
+import RoomSettings from './settings/RoomSettings'
 import CharacterInformationSectionItem from './CharacterInformationSectionItem'
 import TypedText from './TypedText'
 import CharacterInformationTier from './CharacterInformationTier'
@@ -132,6 +133,7 @@ export default function CharacterInformation({ portraitUrl }) {
             <CharacterInformationSectionItem title="НАСТРОЙКИ">
                 <div className='character-information-settings'>
                   <ProtectionSettings open={true} />
+                  <RoomSettings />
                 </div>
             </CharacterInformationSectionItem>
         </div>

@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { api } from '@/lib/api'
 import { useSetting, hydrateBackendSettings } from '@/lib/settings'
 import Dropdown from './Dropdown'
 import { REASONING_MODE_OPTIONS, REASONING_MODE_SHORT } from './modelOptions'
+import CloudModelSettings from './CloudModelSettings'
 
 const fmtK = (n) => `${Math.round((n || 0) / 1024)}k`
 const fmtTok = (n) => `${Math.round((n || 0) / 1000)}k`
@@ -81,7 +82,8 @@ function PresetCard({ p, active, busy, onChoose, onDownload }) {
             {info.vision ? ' · vision' : ''}
           </div>
           <div className="model-preset-line">
-            Видеопамять ~{fmtGiB(info.need_mib)}{hasModel ? ` · окно ${fmtK(info.ctx)}` : ''}
+            {info.cloud ? 'Работает на сервере провайдера'
+              : `Видеопамять ~${fmtGiB(info.need_mib)}${hasModel ? ` · окно ${fmtK(info.ctx)}` : ''}`}
           </div>
           {hasModel && (
             <div className="model-preset-line model-preset-speed">
@@ -90,7 +92,7 @@ function PresetCard({ p, active, busy, onChoose, onDownload }) {
           )}
           {unavailable
             ? <PresetDownload p={p} onDownload={onDownload} />
-            : (
+            : info.cloud ? null : (
               <div className={`model-preset-fit fit-${info.fit}`} title={`~${fmtGiB(info.need_mib)} нужно`}>
                 {FIT_ICON[info.fit] || ''} {info.note}
               </div>
@@ -191,6 +193,9 @@ export default function ModelSettings() {
   }
 
   const machine = data && data.machine
+  const live = (data && data.presets.find((p) => !p.model)?.current) || null
+  const liveModel = live?.model || ''
+  const liveLabel = live?.model_label || ''
   return (
     <div className="model-settings">
       {data && (
@@ -224,12 +229,15 @@ export default function ModelSettings() {
         </div>
       )}
       {note && <div className="model-settings-note">{note}</div>}
-      {current === 'custom' && <ModelDetails onChanged={loadPresets} />}
+      {current === 'custom' && (
+        <ModelDetails onChanged={loadPresets} syncKey={`${liveModel}|${liveLabel}`} />
+      )}
+      <CloudModelSettings onChanged={loadPresets} syncKey={liveModel} />
     </div>
   )
 }
 
-function ModelDetails({ onChanged }) {
+function ModelDetails({ onChanged, syncKey = '' }) {
   const [models, setModels] = useState([])
   const [current, setCurrent] = useState('')
   const [note, setNote] = useState('')
@@ -296,6 +304,13 @@ function ModelDetails({ onChanged }) {
     tick()
     return () => { cancelled = true }
   }, [])
+
+  const syncedRef = useRef(syncKey)
+  useEffect(() => {
+    if (syncedRef.current === syncKey) return
+    syncedRef.current = syncKey
+    load()
+  }, [syncKey])
 
   async function manualRetry() {
     setNote('')

@@ -348,11 +348,11 @@ def get_weather(
 
     spec = resolve_when(when)
     if spec is None:
-        return f"Не разобрала «{when}». Уточни — сегодня, завтра, день недели или дата."
+        return f"Не ⟨разобрала⟩ «{when}». Уточни — сегодня, завтра, день недели или дата."
 
     horizon = (spec.target_date - date.today()).days
     if horizon > config.forecast_days:
-        return f"Прогноз дальше чем на {config.forecast_days} дней я получить не могу, Господин."
+        return f"Прогноз дальше чем на {config.forecast_days} дней я получить не могу, ⟪Господин⟫."
     if horizon < 0:
         return "Я не умею смотреть погоду в прошлом."
 
@@ -365,7 +365,7 @@ def get_weather(
             geocoded = _location.geocode(city.strip())
         except _location.GeocodeError as e:
             if e.kind == "not_found":
-                return f"Не нашла «{city}» на карте. Уточни название города."
+                return f"Не ⟨нашла⟩ «{city}» на карте. Уточни название города."
             if e.kind == "network":
                 return "Не удалось связаться с сервисом геокодинга — проверьте интернет."
             return f"Не получилось распознать город: {e.message}"
@@ -376,7 +376,7 @@ def get_weather(
         if not saved:
             return (
                 "Не знаю твоего города — в профиле нет местоположения. "
-                "Если хочешь, чтобы я запомнила, где ты живёшь, вызови set_location "
+                "Если хочешь, чтобы я ⟨запомнила⟩, где ты живёшь, вызови set_location "
                 "(например, set_location(city='Москва')). "
                 "Или укажи город для разового запроса: get_weather(when=..., city='...')."
             )

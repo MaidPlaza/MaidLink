@@ -6,7 +6,8 @@ from pathlib import Path
 
 import yaml
 
-from persona.gender import g as _gpick, gender_of
+from persona.gender import (g as _gpick, gender_of, user_forms as _user_forms,
+                            user_forms_deep as _user_forms_deep, user_gender_of)
 
 MAX_ENTRIES_PER_BLOCK = 2
 COS_THRESHOLD = 0.60
@@ -38,13 +39,14 @@ def parse_entries(raw) -> list[LoreEntry]:
     return out
 
 
-def load_character_lore(archive) -> list[LoreEntry]:
+def load_character_lore(archive, user_gender: str = "male",
+                        char_gender: str | None = None) -> list[LoreEntry]:
     from persona.maid_archive import CHARACTER_LORE_ENTRY
     try:
         if archive is None or not archive.has_entry(CHARACTER_LORE_ENTRY):
             return []
-        return parse_entries(yaml.safe_load(
-            archive.read_text(CHARACTER_LORE_ENTRY)))
+        return parse_entries(_user_forms_deep(yaml.safe_load(
+            archive.read_text(CHARACTER_LORE_ENTRY)), user_gender, char_gender))
     except Exception as e:
         print(f"[lore] лор персонажа не прочитался: {type(e).__name__}: {e}")
         return []
@@ -131,17 +133,18 @@ def _hit(trigger: str, text: str, text_q: str) -> bool:
     return _norm(t) in text
 
 
-_GENDER_RX = re.compile(r"\{([^{}|]*)\|([^{}|]*)\}")
+_GENDER_RX = re.compile(r"(?<!\{)\{([^{}|]*)\|([^{}|]*)\}(?!\})")
 
 
 def expand_gender(text: str, gender: str) -> str:
+    text = _user_forms(text or "", getattr(gender, "user", "male"), gender)
     return _GENDER_RX.sub(
-        lambda m: _gpick(gender, m.group(1), m.group(2)), text or "")
+        lambda m: _gpick(gender, m.group(1), m.group(2)), text)
 
 
 def _anchor_text(entry: LoreEntry) -> str:
-    return " | ".join([entry.topic, ", ".join(entry.triggers),
-                       entry.text[:300]])
+    return " | ".join([_user_forms(entry.topic, "male"), ", ".join(entry.triggers),
+                       _user_forms(entry.text, "male")[:300]])
 
 
 def _cos(a: list[float], b: list[float]) -> float:
@@ -192,7 +195,7 @@ def render_character_block(entries: list[LoreEntry]) -> str:
     return (
         "<твой_лор>\n"
         "Твой личный канон по теме разговора — правда о тебе. Используй его, "
-        "если реплика собеседника касается этой темы; если она о другом — не "
+        "если реплика ⟪собеседника|собеседницы⟫ касается этой темы; если она о другом — не "
         "упоминай. Отвечай своими словами и в своём тоне, не цитируй дословно, "
         "не противоречь канону и не выдумывай взамен другого.\n"
         f"{body}\n"
@@ -200,8 +203,9 @@ def render_character_block(entries: list[LoreEntry]) -> str:
     )
 
 
-def render_app_block(entries: list[LoreEntry]) -> str:
-    body = "\n\n".join(f"[{e.topic}]\n{e.text}" for e in entries)
+def render_app_block(entries: list[LoreEntry], gender: str = "female") -> str:
+    body = "\n\n".join(f"[{expand_gender(e.topic, gender)}]\n"
+                       f"{expand_gender(e.text, gender)}" for e in entries)
     return (
         "<справка_приложения>\n"
         "Справка о приложении по теме вопроса — объясняй по ней, своими "
@@ -218,7 +222,7 @@ def render_world_block(entries: list[LoreEntry], gender: str = "female") -> str:
                        f"{expand_gender(e.text, gender)}" for e in entries)
     return (
         "<канон_мира>\n"
-        "Справка о тебе и твоём мире. Используй её, только если собеседник "
+        "Справка о тебе и твоём мире. Используй её, только если ⟪собеседник⟫ "
         "спрашивает об этом; если реплика о другом — не упоминай. Отвечай "
         "своими словами и в своём характере, не пересказывай справку целиком. "
         "Где сказано «ты не знаешь» — ответа не выдумывай: предположить можно, "
@@ -231,29 +235,33 @@ def render_world_block(entries: list[LoreEntry], gender: str = "female") -> str:
 def topics_index_line(char_entries: list[LoreEntry],
                       app_entries: list[LoreEntry],
                       world_entries: list[LoreEntry] | None = None,
-                      gender: str = "female") -> str:
+                      gender: str = "female", *, passive: bool = True) -> str:
     parts = []
     if world_entries:
         topics = ", ".join(expand_gender(e.topic, gender) for e in world_entries)
         who = _gpick(gender, "цифровая горничная", "цифровой дворецкий")
+        source = ("она приходит блоком <канон_мира> (или вызови get_lore(topic))"
+                  if passive else "возьми её через get_lore(topic)")
         parts.append(
             f"Ты {who} из Бюро. О твоей природе и мире есть справка по темам: "
-            f"{topics}. Когда собеседник об этом спрашивает, она приходит "
-            f"блоком <канон_мира> (или вызови get_lore(topic)); без неё "
+            f"{topics}. Когда ⟪собеседник⟫ об этом спрашивает, {source}; без неё "
             f"подробностей о Бюро и своём прошлом не сочиняй.")
     if char_entries:
         topics = ", ".join(e.topic for e in char_entries)
+        source = ("приходят блоком <твой_лор> (или возьми get_lore(topic))" if passive
+                  else "бери через get_lore(topic)")
         parts.append(
             f"У тебя есть личный канон (лор) по темам: {topics}. Когда "
-            f"разговор их касается, точные факты приходят блоком <твой_лор> "
-            f"(или возьми get_lore(topic)) — не сочиняй биографию вразрез с "
-            f"каноном.")
+            f"разговор их касается, точные факты {source} — не сочиняй "
+            f"биографию вразрез с каноном.")
     if app_entries:
-        topics = ", ".join(e.topic for e in app_entries)
+        topics = ", ".join(_user_forms(e.topic, getattr(gender, "user", "male"), gender)
+                           for e in app_entries)
+        source = ("отвечай по блоку <справка_приложения> или get_lore(topic)" if passive
+                  else "сначала возьми get_lore(topic)")
         parts.append(
             f"По устройству приложения есть справка: {topics}. Вопросы «как "
-            f"это работает/где настройка» — отвечай по блоку "
-            f"<справка_приложения> или get_lore(topic), не фантазируй про "
+            f"это работает/где настройка» — {source}, не фантазируй про "
             f"интерфейс.")
     return " ".join(parts)
 
@@ -267,7 +275,9 @@ def _state_char_entries(state: dict) -> list[LoreEntry]:
     store = state.get("store")
     if cid and store is not None:
         try:
-            entries = load_character_lore(store.get_archive(cid))
+            entries = load_character_lore(
+                store.get_archive(cid), user_gender_of(state.get("character")),
+                gender_of(state.get("character")))
         except Exception as e:
             print(f"[lore] {cid}: {type(e).__name__}: {e}")
     state["_lore_cache"] = {"cid": cid, "entries": entries}
@@ -277,7 +287,8 @@ def _state_char_entries(state: dict) -> list[LoreEntry]:
 
 
 def lore_for_turn(state: dict, user_text: str,
-                  query_embedding: list[float] | None) -> tuple[str, list[str]]:
+                  query_embedding: list[float] | None, *,
+                  passive: bool = True) -> tuple[str, list[str]]:
     char_entries = _state_char_entries(state)
     app_entries = load_app_lore()
     world_entries = load_world_lore()
@@ -290,7 +301,10 @@ def lore_for_turn(state: dict, user_text: str,
 
     blocks: list[str] = []
     gender = gender_of(state.get("character"))
-    idx = topics_index_line(char_entries, app_entries, world_entries, gender)
+    idx = topics_index_line(char_entries, app_entries, world_entries, gender,
+                            passive=passive)
+    if not passive:
+        return idx, []
     m_char = match(char_entries, user_text, query_embedding, _embed)
     if m_char:
         blocks.append(render_character_block(m_char))
@@ -303,7 +317,7 @@ def lore_for_turn(state: dict, user_text: str,
         print(f"[lore] ход получил канон мира: {[e.id for e in m_world]}")
     m_app = match(app_entries, user_text, query_embedding, _embed)
     if m_app:
-        blocks.append(render_app_block(m_app))
+        blocks.append(render_app_block(m_app, gender))
         print(f"[lore] ход получил справку: {[e.id for e in m_app]}")
     return idx, blocks
 
@@ -323,6 +337,10 @@ def find_by_topic(state: dict, topic: str) -> list[LoreEntry]:
                        text=expand_gender(e.text, gender),
                        triggers=e.triggers, replaces=e.replaces)
              for e in load_world_lore()]
-    pool = _state_char_entries(state) + world + load_app_lore()
+    app = [LoreEntry(id=e.id, topic=expand_gender(e.topic, gender),
+                     text=expand_gender(e.text, gender),
+                     triggers=e.triggers, replaces=e.replaces)
+           for e in load_app_lore()]
+    pool = _state_char_entries(state) + world + app
     return [e for e in pool
             if q in _norm(e.topic) or q in _norm(e.id)][:MAX_ENTRIES_PER_BLOCK]

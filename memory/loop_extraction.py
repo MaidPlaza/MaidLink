@@ -8,7 +8,7 @@ def _format_open_list(open_loops) -> str:
     lines = []
     for l in open_loops:
         d = l.details or {}
-        owner = "ассистента" if d.get("subject") == LOOP_SUBJ_MINE else "собеседника"
+        owner = "ассистента" if d.get("subject") == LOOP_SUBJ_MINE else "⟪собеседника|собеседницы⟫"
         lines.append(f"  - «{l.title}» ({d.get('kind', '')} {owner})")
     return "\n".join(lines) or "  (пока нет)"
 

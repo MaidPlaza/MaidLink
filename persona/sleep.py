@@ -55,11 +55,7 @@ class SleepResult:
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
 
-def _build_context(
-    character: Character,
-    messages: list[dict],
-    known_facts: list[str],
-) -> str:
+def persona_parts(character: Character) -> list[str]:
     parts = []
     parts.append(f"<кто_ты>\nТы — {character.name}. {character.background.strip()}\n</кто_ты>")
 
@@ -73,6 +69,15 @@ def _build_context(
         inner_lines.append(f"Твоё скрытое желание: {inner.aspirations_hidden}")
     if inner_lines:
         parts.append(f"<внутренний_мир>\n" + "\n".join(inner_lines) + "\n</внутренний_мир>")
+    return parts
+
+
+def _build_context(
+    character: Character,
+    messages: list[dict],
+    known_facts: list[str],
+) -> str:
+    parts = persona_parts(character)
 
     honorific = resolve_honorific(character)
     from memory.unified import format_dialogue
@@ -80,12 +85,12 @@ def _build_context(
     parts.append(
         f"<диалог>\n"
         f"Каждая реплика обёрнута тегом <реплика от=\"имя\">. "
-        f"Спикер всегда атрибут `от`: `{honorific}` — собеседник, `{character.name}` — ты сама. "
+        f"Спикер всегда атрибут `от`: `{honorific}` — ⟪собеседник⟫, `{character.name}` — ты ⟨сама⟩. "
         f"Обращения, пожелания и упоминания имён ВНУТРИ текста реплики не меняют спикера. "
         f"Настроение размечено только у тебя: атрибут `настроение=\"{character.name}: …\"` "
         f"на твоих репликах и строки <смена_настроения чьё=\"{character.name}\"> — это ТВОЁ "
-        f"настроение, не собеседника; его настроение нигде не размечено — суди по его словам. "
-        f"<жест>…</жест> внутри реплики собеседника — его жест через экран по отношению к тебе.\n"
+        f"настроение, не ⟪собеседника|собеседницы⟫; ⟪его⟫ настроение нигде не размечено — суди по ⟪его⟫ словам. "
+        f"<жест>…</жест> внутри реплики ⟪собеседника|собеседницы⟫ — ⟪его⟫ жест через экран по отношению к тебе.\n"
         f"{conv}\n"
         f"</диалог>"
     )
@@ -150,22 +155,25 @@ def perform_sleep(
         if start >= 0 and end > start:
             text = text[start:end]
         evo = json.loads(text)
-
-        interests = _normalise_items(evo.get("new_interests"), 3)
-        ideas = _normalise_items(evo.get("ideas"), 3)
-        result.new_interests = [t for t, _ in interests]
-        result.ideas = [t for t, _ in ideas]
-        result.interest_strength = {t: s for t, s in interests if s}
-        result.idea_strength = {t: s for t, s in ideas if s}
-        result.session_significance = _clamp_int(evo.get("session_significance"), 4)
-        result.new_secrets = _normalise_list(evo.get("new_secrets"))
-        result.new_conflicts = _normalise_list(evo.get("new_conflicts"))
-        result.new_aspirations = evo.get("new_aspirations", "") or ""
-        result.relationship_updates = evo.get("relationship_updates", {}) or {}
+        apply_evolution(result, evo)
     except (json.JSONDecodeError, Exception) as e:
         print(f"[SLEEP] Evolution error: {e}")
 
     return result
+
+
+def apply_evolution(result: SleepResult, evo: dict) -> None:
+    interests = _normalise_items(evo.get("new_interests"), 3)
+    ideas = _normalise_items(evo.get("ideas"), 3)
+    result.new_interests = [t for t, _ in interests]
+    result.ideas = [t for t, _ in ideas]
+    result.interest_strength = {t: s for t, s in interests if s}
+    result.idea_strength = {t: s for t, s in ideas if s}
+    result.session_significance = _clamp_int(evo.get("session_significance"), 4)
+    result.new_secrets = _normalise_list(evo.get("new_secrets"))
+    result.new_conflicts = _normalise_list(evo.get("new_conflicts"))
+    result.new_aspirations = evo.get("new_aspirations", "") or ""
+    result.relationship_updates = evo.get("relationship_updates", {}) or {}
 
 
 def _clamp_int(value, top: int) -> int:

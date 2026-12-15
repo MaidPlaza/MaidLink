@@ -29,7 +29,9 @@ class SDXLAdapter(RendererAdapter):
         timeout_sec: int = 180,
         poll_interval_sec: float = 0.5,
         hard_timeout_sec: float | None = None,
+        recover_backend=None,
     ):
+        self.recover_backend = recover_backend
         self.comfy_client = comfy_client
         self.workflow_template = workflow_template
         self.positive_prefix = positive_prefix
@@ -37,6 +39,14 @@ class SDXLAdapter(RendererAdapter):
         self.timeout_sec = timeout_sec
         self.poll_interval_sec = poll_interval_sec
         self.hard_timeout_sec = hard_timeout_sec
+
+    def _generate(self, wf: dict) -> list[Path]:
+        return self.comfy_client.generate(
+            wf,
+            timeout_sec=self.timeout_sec,
+            poll_interval_sec=self.poll_interval_sec,
+            hard_timeout_sec=self.hard_timeout_sec,
+        )
 
     def render(self, prompt: AssembledPrompt) -> RenderResult:
         if not prompt.positive.strip():
@@ -50,12 +60,14 @@ class SDXLAdapter(RendererAdapter):
         )
 
         start = time.time()
-        paths: list[Path] = self.comfy_client.generate(
-            wf,
-            timeout_sec=self.timeout_sec,
-            poll_interval_sec=self.poll_interval_sec,
-            hard_timeout_sec=self.hard_timeout_sec,
-        )
+        try:
+            paths: list[Path] = self._generate(wf)
+        except Exception as e:
+            if self.recover_backend is None or not self.recover_backend():
+                raise
+            print(f"[drawing] ComfyUI упал посреди кадра ({type(e).__name__}) — "
+                  f"поднят заново, кадр рендерится ещё раз")
+            paths = self._generate(wf)
         duration = time.time() - start
 
         if not paths:

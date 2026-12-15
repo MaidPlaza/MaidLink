@@ -222,6 +222,8 @@ STEP_LABELS_RU = {
 def _mmproj_available(config, project_root: Path) -> bool:
     if config is None:
         return False
+    if (getattr(config.llm, "remote_base", "") or "").strip():
+        return bool(getattr(config.llm, "remote_vision", False))
     mmproj = (getattr(config.llm, "server_mmproj", "") or "").strip()
     if not mmproj:
         return False
@@ -244,7 +246,7 @@ def _describe_one_image(client, url: str, role: str, char_name: str,
                f"{_gpick(char_gender, 'её', 'его')} решению). "
                "Опиши содержимое кадра.")
     else:
-        ask = f"Это фото, которое прислал {honorific}. Опиши содержимое кадра."
+        ask = f"Это фото, которое ⟪прислал⟫ {honorific}. Опиши содержимое кадра."
     raw = client.chat(
         messages=[{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": url}},
@@ -442,8 +444,19 @@ async def _run_reflection(
         evolve_character, update_master_summary,
         evolve_entity_opinions, evolve_loop_opinions,
         evolve_relationship_axes, reassess_master_regard, describe_acquaintance_phase,
-        aggregate_trends,
+        aggregate_trends, relationship_reflection_texts,
     )
+
+    from persona import merged_reflection as _mr
+    _merged = _mr.enabled(client) and len(messages) >= 4
+    _prefix_box: dict = {}
+
+    def get_prefix():
+        if "v" not in _prefix_box:
+            _p = _prefix_box["v"] = _mr.build_prefix(persona, mem, messages, client=client)
+            print(f"[refl] merged: в разговоре {_p.replies} из {_p.total} реплик, "
+                  f"разделов {len(_p.sections)} ({item.character_id})")
+        return _prefix_box["v"]
 
     async with lifecycle.using():
         if item.progress < 0:
@@ -467,6 +480,14 @@ async def _run_reflection(
 
         def step_extract() -> None:
             before = len(mem.records)
+            if _merged:
+                _res = _mr.extract(get_prefix(), client, mem)
+                if _res is not None:
+                    print(f"[refl] extract (merged): +{len(mem.records) - before} records, "
+                          f"{_res} ({item.character_id})")
+                    return
+                print(f"[refl] extract: крупный запрос не удался — узкие раунды "
+                      f"({item.character_id})")
             mem.extract_from_session(messages, char_name=char.name, honorific=honorific,
                                      gender=char.gender)
             added = len(mem.records) - before
@@ -527,7 +548,9 @@ async def _run_reflection(
 
         def step_sleep() -> None:
             from persona.sleep import diary_importance, thought_importance
-            sleep_result = perform_sleep(client, persona, messages, [])
+            sleep_result = _mr.insight(get_prefix(), client) if _merged else None
+            if sleep_result is None:
+                sleep_result = perform_sleep(client, persona, messages, [])
             if sleep_result.diary_entry:
                 sig = int(sleep_result.session_significance or 0)
                 _extra = {"session_turns": n_turns}
@@ -560,6 +583,15 @@ async def _run_reflection(
                 _trends_cache["v"] = aggregate_trends(client, persona, mem)
             return _trends_cache["v"]
 
+        _diary_box: dict = {}
+
+        def get_diary_prefix(new_refls=()):
+            if "v" not in _diary_box:
+                _diary_box["v"] = _mr.build_diary_prefix(
+                    persona, mem, new_reflections=new_refls, fleeting=is_fleeting,
+                    session_note=session_note(n_turns, _duration))
+            return _diary_box["v"]
+
         def step_evolve() -> None:
             new_refls = [r for r in mem.records
                          if r.type == "рефлексия"
@@ -567,8 +599,17 @@ async def _run_reflection(
             ref_importance = sum(r.importance for r in new_refls)
             identity.accumulate(ref_importance)
             if identity.should_evolve():
-                evolve_character(client, persona, new_refls, memory=mem,
-                                 trends_text=get_trends())
+                _done = None
+                if _merged and new_refls:
+                    try:
+                        _done = _mr.evolve(get_diary_prefix(new_refls), client, persona,
+                                           _trends_cache)
+                    except Exception as e:
+                        print(f"[refl] evolve: крупный запрос упал "
+                              f"({type(e).__name__}: {e}) — узкие раунды")
+                if _done is None:
+                    evolve_character(client, persona, new_refls, memory=mem,
+                                     trends_text=get_trends())
                 print(f"[refl] character evolution fired ({item.character_id})")
             else:
                 print(f"[refl] evolution threshold not reached "
@@ -580,6 +621,15 @@ async def _run_reflection(
         await run_step(5, step_evolve)
 
         def step_opinions() -> None:
+            if _merged:
+                _res = _mr.opinions(client, persona, mem,
+                                    session_start_count=char_state["session_start_count"])
+                if _res is not None:
+                    if any(_res.values()):
+                        print(f"[refl] opinions (merged): {_res} ({item.character_id})")
+                    return
+                print(f"[refl] opinions: крупный запрос не удался — по одному "
+                      f"({item.character_id})")
             evolve_entity_opinions(client, persona, mem,
                                     session_start_count=char_state["session_start_count"])
             try:
@@ -591,96 +641,157 @@ async def _run_reflection(
         await run_step(6, step_opinions)
 
         def step_relationship() -> None:
-            refls_all = [f"- {r.details.get('description', r.title)}"
-                         for r in mem.records
-                         if r.type == "рефлексия" and not r.is_forgotten]
-            rel_trends_text = get_trends()
-            _wm = float(getattr(identity, "rel_axes_last_eval", 0.0) or 0.0)
-            _fresh = [r for r in mem.records
-                      if r.type == "рефлексия" and not r.is_forgotten
-                      and r.created_at > _wm]
-            if _wm <= 0.0:
-                _fresh = _fresh[-3:]
-            fresh_lines = [f"- {r.details.get('description', r.title)}"
-                           for r in _fresh]
+            fresh_text, regard_text = relationship_reflection_texts(mem, identity)
+            _done = None
+            if _merged:
+                try:
+                    _done = _mr.relationship(get_diary_prefix(), client, persona,
+                                             _trends_cache,
+                                             session_weight=session_weight(n_turns))
+                except Exception as e:
+                    print(f"[refl] relationship: крупный запрос упал "
+                          f"({type(e).__name__}: {e}) — узкие раунды")
+                if _done is not None:
+                    print(f"[refl] relationship (merged): {_done} ({item.character_id})")
+            if _done is None:
+                rel_trends_text = get_trends()
             if is_fleeting:
                 print(f"[refl] оси отношений: сессия мимолётная ({n_turns} реплик) — "
                       f"не оцениваем ({item.character_id})")
-            else:
+            elif _done is None:
                 evolve_relationship_axes(
                     client, persona,
-                    reflections_text="\n".join(fresh_lines[-10:]),
+                    reflections_text=fresh_text,
                     trends_text=rel_trends_text,
                     session_weight=session_weight(n_turns),
                     session_note=session_note(n_turns, _duration),
                 )
             identity.rel_axes_last_eval = time.time()
-            try:
-                reassess_master_regard(
-                    client, persona,
-                    reflections_text="\n".join(refls_all[-30:]),
-                    trends_text=rel_trends_text)
-            except Exception as e:
-                print(f"[refl] master regard fail: {type(e).__name__}: {e}")
+            if _done is None:
+                try:
+                    reassess_master_regard(
+                        client, persona,
+                        reflections_text=regard_text,
+                        trends_text=rel_trends_text)
+                except Exception as e:
+                    print(f"[refl] master regard fail: {type(e).__name__}: {e}")
             try:
                 dur = next((s for s in persona.identity.relationship_statements
                             if s.id == "rel_duration"), None)
                 if dur is not None:
-                    dur.text = describe_acquaintance_phase(count_sessions(mem.records))
+                    dur.text = describe_acquaintance_phase(
+                        count_sessions(mem.records), persona.character)
             except Exception as e:
                 print(f"[refl] rel_duration fail: {type(e).__name__}: {e}")
         await run_step(7, step_relationship)
 
         def step_trait_checks() -> None:
             from persona.vulnerability_catalog import evaluate_all_triggers
-            from persona.character import ActiveTrait
+            from persona import trait_life as _tl
             import time
-            cv = char.conditional_vulnerabilities
-            cs = char.conditional_strengths
-            quirk_cands, quirk_code = [], ""
+            _user_turns = sum(1 for m in messages if m.get("role") == "user")
+            _traits_live = _user_turns >= _tl.MIN_SESSION_TURNS
+            _traits_on = any(_tl.book(k) for k in _tl.KINDS)
+
+            def _traits_tick(events=(), helped=(), *, count: bool) -> dict:
+                if not _traits_on:
+                    return {}
+                try:
+                    return _tl.session_tick(char, identity, events=events,
+                                            helped=helped, count=count)
+                except Exception as e:
+                    print(f"[traits] разговор не учтён: {type(e).__name__}: {e}")
+                    return {}
+            quirk_cands, quirk_fed, quirk_code, quirks_live = [], [], "", False
+            quirks_on = False
             try:
                 from app_paths import PROJECT_ROOT as _PR
+                from persona.gender import gender_of as _gender_of
                 from services import nsfw_extra as _nx, nsfw_quirks as _nq
-                _store = char_state.get("store")
-                _arch = _store.get_archive(item.character_id) if _store else None
-                quirk_code = _nx.read_code(_arch)
-                quirk_cands = _nq.candidates(_PR, code_string=quirk_code,
-                                             identity=identity)
+                _turns = sum(1 for m in messages if m.get("role") == "user")
+                if _nq.library(_PR):
+                    _store = char_state.get("store")
+                    _arch = _store.get_archive(item.character_id) if _store else None
+                    quirk_code = _nx.read_code(_arch)
+                    quirks_on = True
+                if quirks_on and _turns >= _nq.MIN_SESSION_TURNS:
+                    quirk_cands = _nq.candidates(_PR, code_string=quirk_code,
+                                                 identity=identity)
+                    quirk_fed = _nq.feed_items(_PR, code_string=quirk_code,
+                                               identity=identity,
+                                               gender=_gender_of(char))
+                    quirks_live = True
             except Exception as e:
                 print(f"[quirks] кандидаты не собраны: {type(e).__name__}: {e}")
-            if not (cv.opt_in or cv.custom or cs.opt_in or cs.custom or quirk_cands):
-                return
-            vulns, strengths, quirks = evaluate_all_triggers(
-                persona,
-                session_messages=messages,
-                client=client,
-                quirks=quirk_cands,
-            )
-            triggered = list(vulns) + list(strengths)
-            now = time.time()
-            for tid, source_event in triggered:
-                identity.active_traits.append(ActiveTrait(
-                    trait_id=tid,
-                    activated_at=now,
-                    source_event=source_event,
-                ))
-            gained = []
-            if quirks:
+
+            def _repair_quirks() -> None:
+                if not quirks_on:
+                    return
                 try:
                     from app_paths import PROJECT_ROOT as _PR
                     from services import nsfw_quirks as _nq
-                    gained = _nq.apply_verdicts(_PR, identity=identity,
-                                                verdicts=quirks,
-                                                code_string=quirk_code, now=now)
+                    fix = _nq.repair(_PR, identity=identity, code_string=quirk_code)
+                    if fix.get("repaired") or fix.get("shelved") or fix.get("lost"):
+                        print(f"[refl] причуды приведены к правилам ({item.character_id}): "
+                              f"починено {fix.get('repaired')}, ждут места {fix.get('shelved')}, "
+                              f"ушло {fix.get('lost')}")
                 except Exception as e:
-                    print(f"[quirks] метки не применены: {type(e).__name__}: {e}")
-            if not triggered and not quirks:
+                    print(f"[quirks] починка не прошла: {type(e).__name__}: {e}")
+
+            if not (_traits_live and _traits_on) and not (
+                    quirk_cands or quirk_fed or quirks_live):
+                _traits_tick(count=False)
+                _repair_quirks()
+                return
+            _verdicts = (_mr.trait_check(get_prefix(), client, persona,
+                                         quirk_cands, quirk_fed)
+                         if _merged else None)
+            if _verdicts is None:
+                _verdicts = evaluate_all_triggers(
+                    persona,
+                    session_messages=messages,
+                    client=client,
+                    quirks=quirk_cands,
+                    fed=quirk_fed,
+                )
+            if _verdicts is None:
+                print(f"[refl] trait_checks: судья не ответил ({item.character_id})")
+                _traits_tick(count=False)
+                _repair_quirks()
+                return
+            vulns, strengths, quirks, fed, helped = _verdicts
+            triggered = list(vulns) + list(strengths)
+            now = time.time()
+            tlife = _traits_tick(triggered, [tid for tid, _ in helped],
+                                 count=_traits_live)
+            life = {}
+            if quirks_live:
+                try:
+                    from app_paths import PROJECT_ROOT as _PR
+                    from services import nsfw_quirks as _nq
+                    life = _nq.session_tick(_PR, identity=identity,
+                                            verdicts=quirks,
+                                            fed=[tid for tid, _ in fed],
+                                            code_string=quirk_code, now=now)
+                except Exception as e:
+                    print(f"[quirks] разговор не учтён: {type(e).__name__}: {e}")
+            else:
+                _repair_quirks()
+            if not triggered and not helped and not quirks_live:
                 print(f"[refl] trait_checks: no triggers ({item.character_id})")
                 return
-            print(f"[refl] trait_checks: activated {len(triggered)} "
-                  f"({[t[0] for t in triggered]}, {item.character_id}); "
-                  f"причуды: вердиктов {len(quirks)}, приобретено "
-                  f"{[q.code for q in gained]}")
+            _gone = (life.get("lost") or []) + [a for a, _ in life.get("displaced") or []]
+            _tgone = (tlife.get("lost") or []) + [a for a, _ in tlife.get("displaced") or []]
+            print(f"[refl] trait_checks ({item.character_id}): свойства — событий "
+                  f"{len(triggered)} ({[t[0] for t in triggered]}), помощь {len(helped)}, "
+                  f"задето/в ударе {tlife.get('struck')}, отпустило {tlife.get('healed')}, "
+                  f"отметки {tlife.get('marked')}, получено {tlife.get('acquired')}, "
+                  f"ушло {_tgone}, выросло {tlife.get('evolved')}, ждут {tlife.get('waiting')}; "
+                  f"причуды: вердиктов {len(quirks)}, поддержано {len(fed)}, "
+                  f"отметка {life.get('marked')}, приобретено {life.get('acquired')}, "
+                  f"ушло {_gone}, выросло {life.get('evolved')}, "
+                  f"вернулось {life.get('devolved')}, ждут {life.get('waiting')}, "
+                  f"починено {life.get('repaired')}, ушли ждать {life.get('shelved')}")
         await run_step(8, step_trait_checks)
 
         await run_step(9, _noop_step)

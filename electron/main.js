@@ -560,13 +560,22 @@ app.on("ready", async () => {
       },
     });
     win.setMenuBarVisibility(false);
+    const rawUrl = String(p.url || "");
+    const inline = /^(data|blob):/i.test(rawUrl);
+    if (inline) {
+      win.webContents.once("did-finish-load", () => {
+        if (!win.isDestroyed()) win.webContents.send("viewer-image", rawUrl);
+      });
+    }
     win.loadFile(VIEWER_HTML, {
       query: {
-        url: String(p.url || ""), id,
+        url: inline ? "" : rawUrl, id,
         intent: String(p.intent || ""),
         added_at: String(p.added_at || ""),
         api: String(p.api || "http://localhost:8001"),
         bar: barColor, fg: fgColor, stage: stageColor,
+        mode: p.mode === "chat" ? "chat" : "gallery",
+        title: String(p.title || "").slice(0, 120),
       },
     }).catch((e) => console.log(`[viewer] loadFile failed: ${e}`));
     if (id) {

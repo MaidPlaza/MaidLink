@@ -50,6 +50,7 @@ class Tool:
     handler: Handler
     summary: str
     help: str
+    help_male: str = ""
     tier: str = TIER_CONTEXTUAL
     capability: str = "misc"
     triggers: list[str] = field(default_factory=list)

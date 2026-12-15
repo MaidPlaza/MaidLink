@@ -11,7 +11,8 @@ from drawing.pipeline import PipelineRequest, PipelineResult
 
 PORTRAIT_PREFERRED_SCENES = ("studio_grey", "library", "living_room", "garden", "kitchen")
 PORTRAIT_PREFERRED_POSES = ("hands_behind", "smile_wave", "relaxed")
-PORTRAIT_PREFERRED_OUTFITS = ("maid_classic", "sundress", "yukata_summer")
+PORTRAIT_PREFERRED_OUTFITS = ("maid_classic", "sundress", "yukata_summer",
+                              "butler_classic")
 PORTRAIT_MODIFIERS = {
     "expression": "gentle_smile",
     "framing": "medium",
@@ -85,7 +86,8 @@ def _first_available(catalog: AssetCatalog, attr: str, preferred: tuple[str, ...
                      max_rating: str = "sfw",
                      current_tier: str = "distant",
                      character_tag_gates: dict[str, str] | None = None,
-                     character_blocked_tags: list[str] | None = None) -> str | None:
+                     character_blocked_tags: list[str] | None = None,
+                     character_pair: str = "") -> str | None:
     if attr == "outfits":
         items = catalog.compatible_outfits(
             renderer_id=renderer_id,
@@ -95,6 +97,7 @@ def _first_available(catalog: AssetCatalog, attr: str, preferred: tuple[str, ...
             character_archetypes=character_archetypes or [],
             character_tag_gates=character_tag_gates,
             character_blocked_tags=character_blocked_tags,
+            character_pair=character_pair,
         )
     elif attr == "scenes":
         items = catalog.compatible_scenes(renderer_id=renderer_id, max_rating=max_rating)
@@ -135,6 +138,7 @@ def build_portrait_request_and_choice(
     styling_hairstyle: tuple = (),
     styling_extra: tuple = (),
     pose_override: str | None = None,
+    character_pair: str = "",
 ) -> tuple[PipelineResult, PipelineRequest]:
     outfit_id: str | None = None
     if override_outfit_id:
@@ -146,6 +150,7 @@ def build_portrait_request_and_choice(
             character_archetypes=character_archetypes,
             character_tag_gates=character_tag_gates,
             character_blocked_tags=character_blocked_tags,
+            character_pair=character_pair,
         )
         if any(o.id == override_outfit_id for o in compatible):
             outfit_id = override_outfit_id
@@ -164,6 +169,7 @@ def build_portrait_request_and_choice(
             max_rating=max_rating, current_tier=current_tier,
             character_tag_gates=character_tag_gates,
             character_blocked_tags=character_blocked_tags,
+            character_pair=character_pair,
         )
     scene_id = _first_available(
         catalog, "scenes", PORTRAIT_PREFERRED_SCENES,

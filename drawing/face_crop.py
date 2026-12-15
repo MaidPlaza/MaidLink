@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import importlib.util
+import os
 from pathlib import Path
 
 import numpy as np
@@ -39,14 +40,21 @@ def _face_boxes(paths, model_path: str | None) -> list[list[list[float]]]:
         return comfy_python.face_boxes(paths, model_path or default_model_path())
     model = _get_model(model_path)
     out = []
-    for p in paths:
-        boxes = []
-        for r in model(str(p), verbose=False, device="cpu"):
-            if r.boxes is None:
-                continue
-            for b in r.boxes:
-                boxes.append([float(v) for v in b.xyxy[0]] + [float(b.conf[0])])
-        out.append(boxes)
+    saved = os.environ.get("CUDA_VISIBLE_DEVICES")
+    try:
+        for p in paths:
+            boxes = []
+            for r in model(str(p), verbose=False, device="cpu"):
+                if r.boxes is None:
+                    continue
+                for b in r.boxes:
+                    boxes.append([float(v) for v in b.xyxy[0]] + [float(b.conf[0])])
+            out.append(boxes)
+    finally:
+        if saved is None:
+            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+        else:
+            os.environ["CUDA_VISIBLE_DEVICES"] = saved
     return out
 
 

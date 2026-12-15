@@ -37,7 +37,7 @@ class SemanticToolDef:
     build_extract_system: BuildSystem
     executor: Executor
     parse: Parser
-    fail_message: str = "Не разобрала запрос — переформулируй, пожалуйста."
+    fail_message: str = "Не ⟨разобрала⟩ запрос — переформулируй, пожалуйста."
 
 
 def extract_json(text: str) -> Optional[dict]:
@@ -136,7 +136,7 @@ def make_semantic_tool(
     capability: str = "misc",
     tier: str = TIER_CONTEXTUAL,
     ack: str = _DEFAULT_ACK,
-    fail_message: str = "Не разобрала запрос — переформулируй, пожалуйста.",
+    fail_message: str = "Не ⟨разобрала⟩ запрос — переформулируй, пожалуйста.",
     intent_arg_desc: str = _THIN_SCHEMA_DESC,
     min_intent_len: int = 3,
     empty_hint: Optional[str] = None,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from pathlib import Path
 
 from drawing import zones
@@ -244,10 +245,12 @@ def detect_hair_down(text: str | None) -> bool:
 
 
 _I_NUDE_RX = re.compile(
-    r"без (?:одежды|всего(?! лишн)|ничего)|\b(?:обнаж[её]нн(?:ая|ой|ую)|обнажена"
-    r"|голышом|нагишом|нагая|нагой|догола)\b"
-    r"|\b(?:совсем|полностью|совершенно) (?:голая|голой|раздета|обнажена)\b"
+    r"без (?:одежды|всего(?! лишн)|ничего)|\b(?:обнаж[её]нн(?:ая|ой|ую|ый|ым)|обнажена"
+    r"|обнаж[её]н|голышом|нагишом|нагая|нагой|догола)\b"
+    r"|\b(?:совсем|полностью|совершенно) (?:голая|голой|голый|голым|раздета|раздет"
+    r"|обнажена|обнаж[её]н)\b"
     r"|\bголая\b(?! (?:спин|кож|ног|рук|плеч|ше))"
+    r"|\bголый\b(?! (?:торс|живот|пресс|бок|зад|пол|стол|паркет|кафель|камень|матрас))"
     r"|\bнет (?:никакой |ни )?одежды|\bни (?:одной )?нитки|\bничего (?:нет|не надето)\b")
 _I_PANTIES_ONLY_RX = re.compile(r"\b(?:только|одни|одних|лишь) (?:\w+ ){0,2}трусик")
 _I_BREASTS_OUT_RX = re.compile(
@@ -303,7 +306,8 @@ _I_ACT_HAND_RX = re.compile(r"(?:рук|ладон|пальц)\w*\s+(?:\w+\s+){0
                             r"|под (?:ткань|бель|трусик)|скользнул\w* под"
                             r"|к (?:самому )?центру|к низу живота|вниз по животу)")
 _I_ACT_CONTEXT_RX = re.compile(r"тяжело дыш|стон|возбужд|влажн|томн|сладк|жар|дрож"
-                               r"|без одежды|обнаж|голая|голой|в (?:одном )?бель|трусик")
+                               r"|без одежды|обнаж|голая|голой|голый|голым"
+                               r"|в (?:одном )?бель|трусик")
 _I_UNDER_FABRIC_RX = re.compile(r"под (?:ткань|бель|трусик)|скользнул\w* под")
 _I_OVER_FABRIC_RX = re.compile(r"поверх (?:одежды|ткани|белья|трусик|юбк|плать)")
 _I_FINGERS_RX = re.compile(r"пальц\w* (?:внутр|между ног|в себ)")
@@ -450,6 +454,63 @@ def gendered_acts(tags: list[str], appearance_tags=()) -> list[str]:
             out.append(t)
     if not male and "masturbation" in out and "female masturbation" not in out:
         out.insert(out.index("masturbation") + 1, "female masturbation")
+    return out
+
+
+_FEMALE_TAG_RX = re.compile(
+    r"\b(?:bra|panty|panties|pantyshot|thong|g-string|lingerie|babydoll|negligee"
+    r"|chemise|nightgown|camisole|bustier|garter belt|garter straps|pantyhose"
+    r"|breasts?(?! pocket)|underboob|sideboob|downblouse|upskirt|pussy|vaginal|vagina"
+    r"|clitoris|clitoral|vulva|labia|cameltoe|cleft of venus|mons pubis|fat mons"
+    r"|female|skirt|leotard|bikini|maebari|pasties|paizuri)\b"
+    r"|(?<!pectoral )\bcleavage\b"
+    r"|\bdress\b(?! (?:shirt|shoes|pants|uniform))")
+_MALE_SWAP: dict[str, str] = {
+    "panties": "male underwear", "lingerie": "male underwear",
+    "panty peek": "male underwear peek", "panty pull": "male underwear pull",
+    "no panties": "no male underwear", "topless female": "topless male",
+    "female pubic hair": "male pubic hair",
+    "female masturbation": "male masturbation",
+}
+_MALE_UNDERWEAR_COLORS = frozenset({"black", "white", "red", "blue", "grey"})
+_NOT_A_GARMENT = frozenset({"in", "on", "own", "under", "around", "through"})
+_MALE_CATALOG_DROP = frozenset({
+    "nipple slip", "areola slip", "underbust", "rei no himo", "strappy heels",
+    "fingering", "futanari masturbation", "chastity belt",
+    "penis awe", "looking at penis", "penis on face",
+})
+
+
+def female_only_tag(tag: str) -> bool:
+    return bool(_FEMALE_TAG_RX.search(zones._norm(tag)))
+
+
+def gendered_garments(tags: list[str], appearance_tags=()) -> list[str]:
+    if not _is_male(appearance_tags):
+        return tags
+    from drawing.ladder import is_partner_tag
+    if any(is_partner_tag(t) for t in tags):
+        return tags
+    out: list[str] = []
+    dropped: list[str] = []
+    for t in tags:
+        new = _MALE_SWAP.get(t)
+        if new is None and female_only_tag(t):
+            words = t.split()
+            if (len(words) == 2 and words[1] == "panties"
+                    and words[0] in _MALE_UNDERWEAR_COLORS):
+                new = f"{words[0]} male underwear"
+            elif (words and words[-1] in ("panties", "thong")
+                    and not _NOT_A_GARMENT & set(words)):
+                new = "male underwear"
+            else:
+                dropped.append(t)
+                continue
+        t = new or t
+        if t not in out:
+            out.append(t)
+    if dropped:
+        print(f"[compose] женское у персонажа-мужчины убрано: {dropped}")
     return out
 
 
@@ -834,7 +895,7 @@ def _is_core_cover(tag: str) -> bool:
 
 _EXPLICIT_GROUP_PATHS = (
     "nudity", "sex_acts", "sex_objects",
-    "attire/underwear", "attire/revealing",
+    "attire/underwear", "attire/male_underwear", "attire/revealing",
     "breasts/nipples", "pussy/anatomy", "pussy/states", "pussy/fluids",
     "pussy/adornments", "ass/anus", "hair/sexual", "feet/fetish",
     "breasts/marks", "breasts/lactation", "breasts/adornments",
@@ -866,12 +927,14 @@ def _explicit_tag_set() -> frozenset:
 
 def is_explicit_selection(tags, remove=()) -> bool:
     expl = _explicit_tag_set()
-    for t in (tags or ()):
+    from drawing.exposure import clothed_form
+    tags = [t for t in (tags or ()) if not clothed_form(t)]
+    for t in tags:
         if zones._norm(t) in expl:
             return True
     try:
         from drawing.tag_resolver import explicit_by_words
-        if any(explicit_by_words(t) for t in (tags or ())):
+        if any(explicit_by_words(t) for t in tags):
             return True
     except Exception:
         pass
@@ -898,9 +961,14 @@ def _scene_wide_tags(tagmap) -> frozenset:
     return _SCENE_TAGS_CACHE
 
 
+_MALE_GROUP_SWAP = {"attire/underwear": "attire/male_underwear"}
+_MALE_GROUP_SKIP = frozenset({"breasts", "pussy"})
+
+
 def _build_compose_catalog(tagmap, *, max_rating: str, ex_groups=frozenset(),
                            ex_tags=frozenset(), ex_labels=frozenset(),
-                           allow_contact: bool = False) -> list[tuple[str, list[str]]]:
+                           allow_contact: bool = False,
+                           male: bool = False) -> list[tuple[str, list[str]]]:
     allow_nsfw = max_rating != "sfw"
     env_ex = environment_excluded_tags(tagmap) if SIMPLE_BACKGROUND_ONLY else frozenset()
     out: list[tuple[str, list[str]]] = []
@@ -910,6 +978,10 @@ def _build_compose_catalog(tagmap, *, max_rating: str, ex_groups=frozenset(),
         seen: set[str] = set()
         tags: list[str] = []
         for path in groups:
+            if male:
+                if path in _MALE_GROUP_SKIP:
+                    continue
+                path = _MALE_GROUP_SWAP.get(path, path)
             gname, _, sub = path.partition("/")
             if gname in ex_groups:
                 continue
@@ -920,6 +992,8 @@ def _build_compose_catalog(tagmap, *, max_rating: str, ex_groups=frozenset(),
             for s in subs:
                 for t in grp.get(s, []):
                     if t in seen or t in ex_tags or t in env_ex:
+                        continue
+                    if male and (t in _MALE_CATALOG_DROP or female_only_tag(t)):
                         continue
                     if not allow_nsfw and zones.rating_of(t) == "nsfw":
                         continue
@@ -934,7 +1008,8 @@ def _build_compose_catalog(tagmap, *, max_rating: str, ex_groups=frozenset(),
             out.append((label, tags))
     extra = list(FRAMING_HEADLESS) + [
         k for k in FRAMING_FOCUS
-        if allow_nsfw or zones.rating_of(k) != "nsfw"]
+        if (allow_nsfw or zones.rating_of(k) != "nsfw")
+        and not (male and female_only_tag(k))]
     for i, (lbl, tg) in enumerate(out):
         if lbl.startswith("КАДР"):
             out[i] = (lbl, tg + [k for k in extra if k not in tg])
@@ -962,8 +1037,42 @@ def _parse_compose(resp: str) -> tuple[list[str], list[str]]:
     return tags, remove
 
 
-def _compose_rules(max_rating: str, light: bool = True, allow_contact: bool = False) -> str:
-    if max_rating != "sfw":
+_UNDRESS_MALE = (
+    "  РАЗДЕВАНИЕ / БЕЛЬЁ / НАГОТА (18+). Откровенность кадра — ровно та, что "
+    "названа в запросе: не открывай больше сказанного и не скромничай, если "
+    "сказано прямо. Дорабатывая скупой запрос (правило 5), откровенность не "
+    "повышай.\n"
+    "  • Костюм: части можно СНЯТЬ (строка REMOVE), добавлять нельзя.\n"
+    "  • Открытые плечи, ключицы, спина, ослабленный ворот — это НЕ раздевание: "
+    "бери из «ОТКРЫТО БЕЗ РАЗДЕВАНИЯ» и «СОСТОЯНИЕ ОДЕЖДЫ», костюм цел, теги "
+    "белья и наготы не нужны.\n"
+    "  • Бельё только ВИДНО, одежда на месте — костюм ОСТАЁТСЯ: male underwear "
+    "peek или бельё + то, как его видно (open fly, pants pull); низ закрыт.\n"
+    "  • Бельё НА НЁМ вместо одежды (запрос говорит, что он в белье) — костюм "
+    "снят: перечисли его части в REMOVE (или тег underwear only) И назови бельё "
+    "тегом (male underwear, boxers, briefs, boxer briefs).\n"
+    "  • Торс или низ ОТКРЫТЫ — только если запрос так и говорит. Без верха: тег "
+    "topless male и одежда торса в REMOVE (пиджак, жилет, рубашка, галстук), низ "
+    "на месте. Рубашка распахнута, но не снята — open clothes, REMOVE пуст. Без "
+    "низа: тег bottomless и одежда низа в REMOVE.\n"
+    "  • ПОЛНАЯ нагота (запрос говорит, что на нём ничего нет): тег nude или "
+    "completely nude и сними костюм.\n"
+    "  • Женских тегов не бери (bra, panties, lingerie, breasts): персонаж — "
+    "мужчина.\n"
+    "  • ДЕЙСТВИЕ В ОДИНОЧКУ — только если запрос прямо о нём: ласкает себя — "
+    "male masturbation; одежда — как сказано в запросе (без одежды — nude; в "
+    "одежде или в белье — masturbation through clothes). ")
+
+
+def _compose_rules(max_rating: str, light: bool = True, allow_contact: bool = False,
+                   male: bool = False) -> str:
+    if max_rating != "sfw" and male:
+        undress = _UNDRESS_MALE + (
+            "Действия со зрителем — только если запрос прямо о них."
+            if allow_contact else
+            "Второго человека в кадре нет: ни партнёра, ни рук или тела зрителя — "
+            "действий вдвоём не бери.")
+    elif max_rating != "sfw":
         undress = (
             "  РАЗДЕВАНИЕ / БЕЛЬЁ / НАГОТА (18+). Откровенность кадра — ровно та, что "
             "названа в запросе: не открывай больше сказанного и не скромничай, если "
@@ -976,7 +1085,7 @@ def _compose_rules(max_rating: str, light: bool = True, allow_contact: bool = Fa
             "  • Бельё только ВИДНО, одежда на месте — костюм ОСТАЁТСЯ: bra peek / "
             "panty peek или бельё + то, как его видно (skirt lift, cleavage…); грудь и "
             "низ закрыты.\n"
-            "  • Бельё НА НЕЙ вместо одежды (запрос говорит, что она в белье или в "
+            "  • Бельё ⟨НА НЕЙ|НА НЁМ⟩ вместо одежды (запрос говорит, что ⟨она⟩ в белье или в "
             "ночной одежде) — костюм снят: перечисли его части в REMOVE (или тег "
             "underwear only) И назови бельё тегом (bra, panties, thong, nightgown…). "
             "Названа одна вещь — только она (одна нижняя часть — без лифа).\n"
@@ -984,7 +1093,7 @@ def _compose_rules(max_rating: str, light: bool = True, allow_contact: bool = Fa
             "(у мужчины topless male) / breasts out (платье спущено до пояса, низ на "
             "месте), bottomless; костюм в "
             "REMOVE не трогай (максимум верхний слой-помеху вроде фартука).\n"
-            "  • ПОЛНАЯ нагота (запрос говорит, что на ней ничего нет): тег nude или "
+            "  • ПОЛНАЯ нагота (запрос говорит, что на ⟨ней|нём⟩ ничего нет): тег nude или "
             "completely nude и сними костюм.\n"
             "  • ДЕЙСТВИЕ В ОДИНОЧКУ — только если запрос прямо о нём: ласкает себя — "
             "masturbation (пальцами — + fingering), игрушка — vibrator / dildo / sex toy; "
@@ -1048,7 +1157,7 @@ COMPOSE_SLOTS: tuple[tuple[str, str], ...] = (
     ("РУКИ", "что делают руки, что держат, куда положены; если руки уже заняты "
              "позой (опора, объятие колен) — не добавляй им другого"),
     ("ГОЛОВА", "взгляд и выражение лица"),
-    ("ТЕЛО", "что поза и кадр открывают взгляду сверх обычного (разулась — босые "
+    ("ТЕЛО", "что поза и кадр открывают взгляду сверх обычного (⟨разулась⟩ — босые "
              "ступни; куртка нараспашку — open jacket); у обычной позы в наряде — пусто"),
     ("ОКРУЖЕНИЕ", "мебель и предметы рядом — только названные в запросе или нужные "
                   "позе (сидит на стуле — chair), иначе пусто; свет и время суток — "
@@ -1093,11 +1202,18 @@ def _compose_slots(light: bool) -> tuple[tuple[str, str], ...]:
     return tuple((k, _ENV_SLOT_NO_LIGHT if k == "ОКРУЖЕНИЕ" else d) for k, d in COMPOSE_SLOTS)
 
 
-def _compose_examples(excluded: set[str]) -> str:
+def _is_male(appearance_tags) -> bool:
+    return "1boy" in {zones._norm(t) for t in appearance_tags or ()}
+
+
+def _compose_examples(excluded: set[str], male: bool = False) -> str:
+    examples = _COMPOSE_EXAMPLES
+    if male:
+        examples = examples.replace("REMOVE: mary janes\n", "REMOVE: shoes\n")
     if not excluded:
-        return _COMPOSE_EXAMPLES
+        return examples
     out = []
-    for line in _COMPOSE_EXAMPLES.split("\n"):
+    for line in examples.split("\n"):
         if line.startswith("ОКРУЖЕНИЕ:"):
             keep = [t.strip() for t in line[len("ОКРУЖЕНИЕ:"):].split(",")
                     if t.strip() and t.strip() not in excluded]
@@ -1118,7 +1234,7 @@ _COMPOSE_EXAMPLES = (
     "ОКРУЖЕНИЕ: window, rain, evening\n"
     "REMOVE:\n"
     "---\n"
-    "Запрос: развалилась на диване после смены, скинула туфли\n"
+    "Запрос: ⟨развалилась⟩ на диване после смены, ⟨скинула⟩ туфли\n"
     "КАДР: full body\n"
     "ПОЗА: sitting, on couch, leaning back, arm support\n"
     "РУКИ: hand on own thigh\n"
@@ -1127,7 +1243,7 @@ _COMPOSE_EXAMPLES = (
     "ОКРУЖЕНИЕ: couch, evening\n"
     "REMOVE: mary janes\n"
     "---\n"
-    "Запрос: показать, как изящно она стоит — кадр на ноги\n"
+    "Запрос: показать, как изящно ⟨она⟩ стоит — кадр на ноги\n"
     "КАДР: lower body\n"
     "ПОЗА: standing, crossed ankles\n"
     "РУКИ:\n"
@@ -1147,68 +1263,263 @@ _COMPOSE_EXAMPLES = (
 )
 
 
-def compose_tags(intent: str, llm_chat, *, max_rating: str = "sfw",
-                 appearance_tags=(), outfit_tags=(),
-                 persona_hint: str | None = None, mood_hint: str | None = None,
-                 framing_override: str | None = None,
-                 exclude_domains=None, reference_tags=None,
-                 resolver=None, underlayer_tags=(), carry: dict | None = None,
-                 recent_frames=(), allow_contact: bool = False) -> dict:
+SLOT_ARGS: tuple[tuple[str, str], ...] = (
+    ("frame", "КАДР"), ("pose", "ПОЗА"), ("hands", "РУКИ"), ("head", "ГОЛОВА"),
+    ("body", "ТЕЛО"), ("environment", "ОКРУЖЕНИЕ"))
+
+
+def _compose_env(*, max_rating: str, outfit_tags, exclude_domains, allow_contact: bool,
+                 male: bool = False):
     tagmap = _load_tagmap()
     ex_groups, ex_tags, ex_labels = parse_exclude(exclude_domains)
     catalog = _build_compose_catalog(tagmap, max_rating=max_rating, ex_groups=ex_groups,
                                      ex_tags=ex_tags, ex_labels=ex_labels,
-                                     allow_contact=allow_contact)
-    catalog_set = {t for _, tags in catalog for t in tags}
-    outfit_set = {zones._norm(t) for t in outfit_tags}
+                                     allow_contact=allow_contact, male=male)
     style_ex = set(ex_tags)
     for g in ex_groups:
         for sub in (tagmap.get(g) or {}).values():
             style_ex.update(sub)
-    light = "lighting" not in ex_groups
+    return SimpleNamespace(
+        tagmap=tagmap, catalog=catalog,
+        catalog_set={t for _, tags in catalog for t in tags},
+        outfit_set={zones._norm(t) for t in outfit_tags},
+        style_ex=style_ex, ex_labels=ex_labels,
+        light="lighting" not in ex_groups, male=male)
 
-    persona_line = f"Персонаж: {persona_hint}. " if persona_hint else ""
-    mood_line = f"Настроение сейчас: {mood_hint}. " if mood_hint else ""
+
+def _compose_reference(reference_tags, catalog_set) -> str:
     ref_canon = [t for t in (zones._norm(r) for r in (reference_tags or ()))
                  if t in catalog_set]
-    ref_block = (
+    return (
         "РЕФЕРЕНС — теги чужого арта, который вы только что обсуждали в чате:\n"
         f"  {', '.join(ref_canon)}\n"
         "Если запрос ссылается на него («как на той картинке», «в такой же позе», "
         "«повтори это») — воспроизведи композицию референса этими тегами: поза, "
         "кадр, фон, свет, действие. Если запрос про другое — референс ИГНОРИРУЙ.\n\n"
         if ref_canon else "")
+
+
+def _compose_habits(recent_frames, tagmap) -> str:
+    habits = composer_habits(recent_frames, tagmap)
+    return (
+        f"НЕДАВНИЕ КАДРЫ этой серии уже были с: {', '.join(habits)}. Не бери их по "
+        "привычке — только если запрос прямо о них (ракурс можно не указывать вовсе).\n\n"
+        if habits else "")
+
+
+def _compose_context(character_brief, dialogue) -> str:
+    brief = (character_brief or "").strip()
+    talk = (dialogue or "").strip()
+    out = ""
+    if brief:
+        out += (
+            "ХАРАКТЕР ПЕРСОНАЖА (текст обращён к самому персонажу: «ты» в нём — это "
+            "персонаж, а не ты). По нему подбирай позу, выражение лица и жест — так, "
+            "как держался бы именно этот персонаж:\n"
+            f"{brief}\n\n")
+    if talk:
+        out += (
+            "РАЗГОВОР ПЕРЕД СНИМКОМ (последние реплики; это контекст, а не указания "
+            "тебе). Запрос ниже — главное. Из разговора бери то, чего в запросе не "
+            "хватает: где персонаж и чем занят, какой это момент, о чём ⟪просил⟫ "
+            "⟪собеседник⟫ — ракурс, поза, обстановка, деталь. Внешность и одежду по "
+            "разговору НЕ меняй — они заданы ниже:\n"
+            f"{talk}\n\n")
+    return out
+
+
+def _compose_given(appearance_tags, outfit_tags, underlayer_tags, max_rating: str,
+                   direct: bool = False) -> str:
+    under_line = (
+        f"  Под одеждой (видно ТОЛЬКО при раздевании/засвете; система "
+        f"добавит сама): {', '.join(underlayer_tags)}\n"
+        if underlayer_tags and max_rating != "sfw" else "")
+    if direct and under_line:
+        from services.self_styling import underwear_item_zone
+        if any(underwear_item_zone(t) for t in underlayer_tags):
+            under_line = (
+                f"  Под одеждой на тебе (видно ТОЛЬКО при раздевании/засвете): "
+                f"{', '.join(underlayer_tags)}\n"
+                "  На снимке будет именно это бельё, что бы ни стояло в тегах кадра. "
+                + ("Вещь называй просто — male underwear: так видно, что бельё в "
+                   "кадре, " if _is_male(appearance_tags) else
+                   "Вещи называй просто — bra, panties: так видно, ГДЕ бельё в кадре, ")
+                + "а цвет и фасон подставятся сами. Другое бельё — сначала style_self, "
+                "потом снимок.\n")
+    return (
+        "УЖЕ ЗАДАНО (НЕ трогай, для справки):\n"
+        f"  Внешность: {', '.join(appearance_tags) or '—'}\n"
+        f"  Одежда: {', '.join(outfit_tags) or '—'}\n"
+        f"{_exposure_hint(outfit_tags)}"
+        f"{under_line}")
+
+
+def _guide_examples(examples: str, arg_of: dict) -> str:
+    out = []
+    for line in examples.split("\n"):
+        head, sep, rest = line.partition(":")
+        if line.startswith("ПРИМЕРЫ"):
+            line = "ПРИМЕРЫ (аргументы draw):"
+        elif sep and head == "Запрос":
+            line = "intent:" + rest
+        elif sep and head == "REMOVE":
+            line = "remove:" + rest
+        elif sep and head in arg_of:
+            line = arg_of[head] + ":" + rest
+        out.append(line)
+    return "\n".join(out)
+
+
+GUIDE_CROP = (
+    "КАДР И КРОП — ТВОЁ РЕШЕНИЕ:\n"
+    "• Кадр из строки frame остаётся как есть: его не расширяют, не сужают и не "
+    "правят по словам, и твои теги из-за него не выбрасывают.\n"
+    "• Рисуется каждый тег промпта. Внешность и одежда из «УЖЕ ЗАДАНО» идут в "
+    "промпт целиком, и то, что не помещается в кадр, утянет камеру за собой. Всё, "
+    "что осталось за краем кадра, перечисли в out_of_frame — тегами оттуда же, "
+    "как они написаны: в портрете это обувь, чулки и низ платья; в кадре по "
+    "бёдра — обувь.\n"
+    "• Сомневаешься, видно ли вещь, — оставь её: чулки в кадре по бёдра видны, "
+    "пропавшая деталь хуже лишней.\n"
+    "• Голова вне кадра — только когда это и есть замысел: кадр lower body / feet "
+    "или тег head out of frame. Тогда всё, что выше края кадра, — в out_of_frame: "
+    "лицо, глаза, рот, причёска, уши, макияж, головной убор; у кадра на ноги — "
+    "ещё грудь и рукава. Взгляд и выражение не называй.\n"
+    "• out_of_frame — не remove: remove снимает вещь с тебя, out_of_frame "
+    "оставляет её надетой, просто за краем кадра.\n")
+
+
+def _guide_prev_frame(prev: dict | None) -> str:
+    if not prev:
+        return ""
+    tags = ", ".join(t for t in (prev.get("tags") or ()) if t)
+    rem = ", ".join(r for r in (prev.get("remove") or ()) if r)
+    if not tags and not rem:
+        return ""
+    was = "; ".join(p for p in (f"body: {tags}" if tags else "",
+                                f"remove: {rem}" if rem else "") if p)
+    return (f"ПРОШЛЫЙ СНИМОК (для справки): {was}.\n"
+            "Новый кадр сам это НЕ продолжает: на нём будет только то, что ты "
+            "назовёшь сейчас. Продолжаешь с того же места — повтори эти теги и "
+            "снятое; одежда вернулась на место — просто не называй их.\n\n")
+
+
+def compose_guide(*, max_rating: str = "sfw", appearance_tags=(), outfit_tags=(),
+                  exclude_domains=None, reference_tags=None, underlayer_tags=(),
+                  recent_frames=(), allow_contact: bool = False,
+                  prev_frame: dict | None = None) -> str:
+    env = _compose_env(max_rating=max_rating, outfit_tags=outfit_tags,
+                       exclude_domains=exclude_domains, allow_contact=allow_contact,
+                       male=_is_male(appearance_tags))
+    arg_of = {ru: en for en, ru in SLOT_ARGS}
+    arg_lines = "".join(f"{arg_of[k]}: <{d}>\n" for k, d in _compose_slots(env.light))
+    cat_text = "\n".join(f"{label}: {', '.join(tags)}" for label, tags in env.catalog)
+    return (
+        "СПРАВКА ДЛЯ СНИМКА. Кадр собираешь ты — danbooru-тегами в аргументах draw. "
+        "«Запрос» в правилах ниже — это момент, который ты снимаешь: ситуация "
+        "разговора и то, что ты впишешь в intent. Внешность и одежда уже заданы — "
+        "ты решаешь сцену, позу, выражение, кадр.\n\n"
+        + _compose_rules(max_rating, env.light, allow_contact, env.male) + "\n"
+        + GUIDE_CROP + "\n"
+        "АРГУМЕНТЫ draw — это строки кадра из правил (КАДР → frame, ПОЗА → pose, "
+        "РУКИ → hands, ГОЛОВА → head, ТЕЛО → body, ОКРУЖЕНИЕ → environment, "
+        "REMOVE → remove); теги через запятую, аргумент пустой, только если этого "
+        "в кадре правда нет:\n"
+        + arg_lines
+        + "remove: <одежда на снятие через запятую, или пусто>\n"
+        "out_of_frame: <что из заданных внешности и одежды осталось за краем кадра, "
+        "или пусто>\n"
+        "intent: <тот же момент одной фразой по-русски — подпись к снимку>\n\n"
+        + _guide_examples(_compose_examples(env.style_ex, _is_male(appearance_tags)),
+                          arg_of) + "\n"
+        + _compose_reference(reference_tags, env.catalog_set)
+        + _compose_habits(recent_frames, env.tagmap)
+        + (_guide_prev_frame(prev_frame) if max_rating != "sfw" else "")
+        + _compose_given(appearance_tags, outfit_tags, underlayer_tags, max_rating,
+                         direct=True)
+        + "\n"
+        f"КАТАЛОГ (выбирай ТОЛЬКО отсюда):\n{cat_text}\n\n"
+        "Теперь вызови draw с этими аргументами. Слова ⟪собеседнику⟫ пиши до вызова "
+        "— он завершает твою реплику."
+    )
+
+
+_EMPTY_SLOT = ("—", "-", "нет", "пусто", "none")
+_UNDERSCORE_RX = re.compile(r"(?<=[a-z0-9]{2})_(?=[a-z0-9]{2})")
+
+
+def split_slot_tags(value) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        chunks = [str(v) for v in value]
+    else:
+        chunks = str(value or "").replace("\n", ",").split(",")
+    out: list[str] = []
+    for chunk in chunks:
+        t = _UNDERSCORE_RX.sub(" ", chunk.strip().strip("*").strip().lower())
+        t = zones._norm(t)
+        if t and t not in _EMPTY_SLOT and t not in out:
+            out.append(t)
+    return out
+
+
+def compose_from_slots(slots: dict, remove, intent: str, *, max_rating: str = "sfw",
+                       appearance_tags=(), outfit_tags=(),
+                       framing_override: str | None = None, exclude_domains=None,
+                       resolver=None, carry: dict | None = None,
+                       allow_contact: bool = False, out_of_frame=()) -> dict:
+    env = _compose_env(max_rating=max_rating, outfit_tags=outfit_tags,
+                       exclude_domains=exclude_domains, allow_contact=allow_contact,
+                       male=_is_male(appearance_tags))
+    raw_tags: list[str] = []
+    for key, _ in SLOT_ARGS:
+        for t in split_slot_tags((slots or {}).get(key)):
+            if t not in raw_tags:
+                raw_tags.append(t)
+    return _finalize_compose(
+        raw_tags, split_slot_tags(remove), intent=intent, env=env, max_rating=max_rating,
+        appearance_tags=appearance_tags, outfit_tags=outfit_tags,
+        framing_override=framing_override, resolver=resolver, carry=carry,
+        allow_contact=allow_contact, mode="direct",
+        frame_tags=split_slot_tags((slots or {}).get("frame")),
+        out_of_frame=split_slot_tags(out_of_frame))
+
+
+def compose_tags(intent: str, llm_chat, *, max_rating: str = "sfw",
+                 appearance_tags=(), outfit_tags=(),
+                 persona_hint: str | None = None, mood_hint: str | None = None,
+                 framing_override: str | None = None,
+                 exclude_domains=None, reference_tags=None,
+                 resolver=None, underlayer_tags=(), carry: dict | None = None,
+                 recent_frames=(), allow_contact: bool = False,
+                 character_brief: str | None = None,
+                 dialogue: str | None = None) -> dict:
+    env = _compose_env(max_rating=max_rating, outfit_tags=outfit_tags,
+                       exclude_domains=exclude_domains, allow_contact=allow_contact,
+                       male=_is_male(appearance_tags))
+    tagmap, catalog, style_ex, light = env.tagmap, env.catalog, env.style_ex, env.light
+
+    persona_line = f"Персонаж: {persona_hint}. " if persona_hint else ""
+    mood_line = f"Настроение сейчас: {mood_hint}. " if mood_hint else ""
+    ref_block = _compose_reference(reference_tags, env.catalog_set)
     cat_text = "\n".join(f"{label}: {', '.join(tags)}" for label, tags in catalog)
     system = (
         "Ты — художественный директор аниме-иллюстрации. Собери НАБОР danbooru-тегов "
         "для ОДНОЙ картинки персонажа по запросу. Внешность и одежда уже заданы — ты "
         "композируешь сцену, позу, выражение, кадр.\n\n"
-        + _compose_rules(max_rating, light, allow_contact) + "\n"
+        + _compose_rules(max_rating, light, allow_contact, env.male) + "\n"
         "ФОРМАТ ОТВЕТА — строки по порядку, теги через запятую (строка пустая, "
         "только если этого в кадре правда нет):\n"
         + "".join(f"{k}: <{d}>\n" for k, d in _compose_slots(light))
         + "REMOVE: <одежда на снятие через запятую, или пусто>\n\n"
-        + _compose_examples(style_ex)
+        + _compose_examples(style_ex, _is_male(appearance_tags))
     )
-    under_line = (
-        f"  Под одеждой (видно ТОЛЬКО при раздевании/засвете; система "
-        f"добавит сама): {', '.join(underlayer_tags)}\n"
-        if underlayer_tags and max_rating != "sfw" else "")
-    habits = composer_habits(recent_frames, tagmap)
-    habit_block = (
-        f"НЕДАВНИЕ КАДРЫ этой серии уже были с: {', '.join(habits)}. Не бери их по "
-        "привычке — только если запрос прямо о них (ракурс можно не указывать вовсе).\n\n"
-        if habits else "")
     user = (
+        f"{_compose_context(character_brief, dialogue)}"
         f"Запрос: {intent}\n"
         f"{persona_line}{mood_line}\n"
         f"{ref_block}"
-        f"{habit_block}"
-        "УЖЕ ЗАДАНО (НЕ трогай, для справки):\n"
-        f"  Внешность: {', '.join(appearance_tags) or '—'}\n"
-        f"  Одежда: {', '.join(outfit_tags) or '—'}\n"
-        f"{_exposure_hint(outfit_tags)}"
-        f"{under_line}\n"
+        f"{_compose_habits(recent_frames, tagmap)}"
+        f"{_compose_given(appearance_tags, outfit_tags, underlayer_tags, max_rating)}\n"
         f"КАТАЛОГ (выбирай ТОЛЬКО отсюда):\n{cat_text}"
     )
     try:
@@ -1219,8 +1530,66 @@ def compose_tags(intent: str, llm_chat, *, max_rating: str = "sfw",
                 "headless_floor": None, "tags": [], "remove": [], "mode": "compose"}
 
     raw_tags, raw_remove = _parse_compose(resp)
+    return _finalize_compose(
+        raw_tags, raw_remove, intent=intent, env=env, max_rating=max_rating,
+        appearance_tags=appearance_tags, outfit_tags=outfit_tags,
+        framing_override=framing_override, resolver=resolver, carry=carry,
+        allow_contact=allow_contact)
+
+
+def _frame_by_model(tags, raw_remove, *, frame_tags, out_of_frame, appearance_set,
+                    outfit_set, allow_nsfw: bool) -> dict:
+    frame_slot = [t for t in (frame_tags or ()) if t in tags]
+    framing_tag = next((t for t in frame_slot if _is_framing(t)), None)
+    if framing_tag is None:
+        deepest = "head_shoulders"
+        for t in tags:
+            need = FRAMING_FOCUS.get(t)
+            z = FRAMING_TAG_LEVEL[need] if need else zones.zone_of(t)
+            if zones._IDX.get(z, 0) > zones._IDX[deepest]:
+                deepest = z
+        framing_tag = _FRAME_OF_LEVEL[deepest]
+    level, floor, headless = _framing_level_of(framing_tag)
+    spare = {t for t in frame_slot if _is_framing(t)}
+    final: list[str] = []
+    for t in tags:
+        if t != framing_tag and t not in spare and t not in final:
+            final.append(t)
+    final.append(framing_tag)
+    if headless and HEAD_OUT_TAG not in final:
+        final.append(HEAD_OUT_TAG)
+    headless = headless or HEAD_OUT_TAG in final
+    if SIMPLE_BACKGROUND_ONLY:
+        for t in SIMPLE_BACKGROUND_TAGS:
+            if t not in final:
+                final.append(t)
+    remove = [r for r in raw_remove if r in outfit_set
+              and (allow_nsfw or not _is_core_cover(r))]
+    crop: list[str] = []
+    for c in out_of_frame or ():
+        if c in crop or (c not in outfit_set and c not in appearance_set):
+            continue
+        if (not allow_nsfw and c in outfit_set and _is_core_cover(c)
+                and zones.visible_in_band(c, level, floor)):
+            continue
+        crop.append(c)
+    return {"framing": framing_tag, "framing_level": level, "headless": headless,
+            "headless_floor": floor, "tags": final, "remove": remove,
+            "out_of_frame": crop, "mode": "direct"}
+
+
+def _finalize_compose(raw_tags, raw_remove, *, intent: str, env, max_rating: str = "sfw",
+                      appearance_tags=(), outfit_tags=(),
+                      framing_override: str | None = None, resolver=None,
+                      carry: dict | None = None, allow_contact: bool = False,
+                      mode: str = "compose", frame_tags=(), out_of_frame=()) -> dict:
+    direct = mode == "direct"
+    tagmap, catalog_set, outfit_set = env.tagmap, env.catalog_set, env.outfit_set
+    style_ex, ex_labels = env.style_ex, env.ex_labels
     raw_tags = gendered_topless(raw_tags, appearance_tags)
     allow_nsfw = max_rating != "sfw"
+    if allow_nsfw:
+        raw_tags = gendered_garments(list(raw_tags), appearance_tags)
     appearance_set = {zones._norm(t) for t in appearance_tags}
     tags = [t for t in raw_tags if t in catalog_set]
     dropped = [t for t in raw_tags if t not in catalog_set]
@@ -1264,30 +1633,34 @@ def compose_tags(intent: str, llm_chat, *, max_rating: str = "sfw",
         if _partner:
             print(f"[compose] второй человек в кадре закрыт: {_partner}")
             tags = [t for t in tags if t not in _partner]
-    tags, _det_add = apply_intent_details(tags, intent, allow_nsfw=allow_nsfw)
-    if _det_add:
-        print(f"[compose] детали из intent: +{_det_add}")
+    if not direct:
+        tags, _det_add = apply_intent_details(tags, intent, allow_nsfw=allow_nsfw)
+        if _det_add:
+            print(f"[compose] детали из intent: +{_det_add}")
     if allow_nsfw:
-        tags, _st_add, _st_drop = apply_intent_state(tags, intent)
-        if _st_add or _st_drop:
-            print(f"[compose] intent 18+: +{_st_add} −{_st_drop}")
-        tags, _act_add = apply_intent_acts(tags, intent)
-        if _act_add:
-            print(f"[compose] действие из intent: +{_act_add}")
+        if not direct:
+            tags, _st_add, _st_drop = apply_intent_state(tags, intent)
+            if _st_add or _st_drop:
+                print(f"[compose] intent 18+: +{_st_add} −{_st_drop}")
+            tags, _act_add = apply_intent_acts(tags, intent)
+            if _act_add:
+                print(f"[compose] действие из intent: +{_act_add}")
         tags = gendered_topless(tags, appearance_tags)
         tags = gendered_acts(tags, appearance_tags)
+        tags = gendered_garments(tags, appearance_tags)
         tags = drop_lift_tug(tags)
-        if outfit_tags and intent_wears_underwear(intent):
+        if not direct and outfit_tags and intent_wears_underwear(intent):
             from drawing import exposure as _ex
             _valid = [r for r in raw_remove if r in outfit_set]
-            *_, _torso_off, _legs_off = _ex._signals(tags, _valid)
+            *_, _torso_off, _legs_off = _ex._signals(
+                tags, _valid, _is_male(appearance_tags))
             if not (_torso_off or _legs_off or set(tags) & OUTFIT_REPLACING):
                 _strip = [o for o in _ex.strip_for_underwear(outfit_tags)
                           if zones._norm(o) not in raw_remove]
                 if _strip:
                     print(f"[compose] в белье — снимаю наряд: {_strip}")
                     raw_remove = list(raw_remove) + [zones._norm(o) for o in _strip]
-        if carry and not intent_dressed(intent):
+        if carry and not direct and not intent_dressed(intent):
             _own_tags = intent_state_tags(intent)[0]
             if (_own_tags and not intent_state_tags(intent, guess=False)[0]
                     and {"nude", "completely nude"} & set(carry.get("tags") or ())):
@@ -1319,11 +1692,16 @@ def compose_tags(intent: str, llm_chat, *, max_rating: str = "sfw",
         _rem = {r for r in raw_remove if r in outfit_set}
         _left = [o for o in outfit_tags if zones._norm(o) not in _rem]
         _open = _ex.frame_open(", ".join(_left), tags, sorted(_rem),
-                               outfit_gone=bool(set(tags) & OUTFIT_REPLACING))
+                               outfit_gone=bool(set(tags) & OUTFIT_REPLACING),
+                               male=_is_male(appearance_tags))
         _kept = _ex.drop_covered_picks(tags, _open)
         if len(_kept) != len(tags):
             print(f"[compose] закрыто нарядом: {[t for t in tags if t not in _kept]}")
             tags = _kept
+    if direct:
+        return _frame_by_model(tags, raw_remove, frame_tags=frame_tags,
+                               out_of_frame=out_of_frame, appearance_set=appearance_set,
+                               outfit_set=outfit_set, allow_nsfw=allow_nsfw)
     if "straight-on" in tags and not re.search(r"анфас|straight-on|фронтальн",
                                                 (intent or "").lower()):
         tags = [t for t in tags if t != "straight-on"]
@@ -1398,4 +1776,4 @@ def compose_tags(intent: str, llm_chat, *, max_rating: str = "sfw",
               and (allow_undress or not _is_core_cover(r))]
 
     return {"framing": framing_tag, "framing_level": level, "headless": headless,
-            "headless_floor": floor, "tags": final, "remove": remove, "mode": "compose"}
+            "headless_floor": floor, "tags": final, "remove": remove, "mode": mode}

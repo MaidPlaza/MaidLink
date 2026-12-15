@@ -42,6 +42,21 @@ class LLMConfig:
     server_startup_timeout_sec: int = 120
     server_shutdown_timeout_sec: int = 15
 
+    remote_base: str = ""
+    remote_model: str = ""
+    remote_key_env: str = ""
+    remote_reasoning_effort: str = "low"
+    remote_vision: bool = False
+    remote_pricing: dict = field(default_factory=dict)
+    cloud_choice: str = ""
+    local_model_choice: str = ""
+    cloud_base: str = ""
+    cloud_model: str = ""
+    cloud_family: str = ""
+    cloud_vision: str = ""
+    cloud_endpoints: list = field(default_factory=list)
+    cloud_key_host: str = ""
+
 
 @dataclass
 class EmbedderConfig:
@@ -149,6 +164,7 @@ class DrawingConfig:
 @dataclass
 class AppConfig:
     character_id: str = ""
+    user_gender: str = ""
     state_path: str = "data/state.json"
     llm: LLMConfig = field(default_factory=LLMConfig)
     embedder: EmbedderConfig = field(default_factory=EmbedderConfig)
@@ -270,6 +286,471 @@ LLM_MODELS: dict[str, dict] = {
 
 MODEL_CATALOG = ["gemma", "gemma-strong-fast", "gemma-strong"]
 
+LLM_MODELS["deepseek-cloud"] = {
+    "label": "DeepSeek V4.1 Flash (облако, DeepInfra)",
+    "model": "",
+    "mmproj": "",
+    "family": "deepseek",
+    "ctx": 262144,
+    "history_budget": 110000,
+    "ctx_steps": [[65536, 24000], [131072, 52000], [262144, 110000]],
+    "history_messages": 2000,
+    "silence_budget_s": 45,
+    "remote": {
+        "base": "https://api.deepinfra.com/v1/openai",
+        "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+        "key_env": "DEEPINFRA_API_KEY",
+        "reasoning_effort": "low",
+        "vision": True,
+    },
+}
+
+LLM_MODELS["gemma-cloud"] = {
+    "label": "Gemma 4 31B fp8 (облако, DeepInfra)",
+    "model": "",
+    "mmproj": "",
+    "family": "gemma-cloud",
+    "ctx": 131072,
+    "history_budget": 52000,
+    "ctx_steps": [[32768, 10000], [65536, 24000], [131072, 52000], [262144, 110000]],
+    "history_messages": 2000,
+    "silence_budget_s": 45,
+    "remote": {
+        "base": "https://api.deepinfra.com/v1/openai",
+        "model": "google/gemma-4-31B-it",
+        "key_env": "DEEPINFRA_API_KEY",
+        "reasoning_effort": "low",
+        "vision": True,
+    },
+}
+
+LLM_MODELS["gemma-cloud-turbo"] = {
+    "label": "Gemma 4 31B fp4 Turbo (облако, DeepInfra)",
+    "model": "",
+    "mmproj": "",
+    "family": "gemma-cloud",
+    "ctx": 262144,
+    "history_budget": 110000,
+    "ctx_steps": [[32768, 10000], [65536, 24000], [131072, 52000], [262144, 110000]],
+    "history_messages": 2000,
+    "silence_budget_s": 45,
+    "remote": {
+        "base": "https://api.deepinfra.com/v1/openai",
+        "model": "google/gemma-4-31B-it-turbo",
+        "key_env": "DEEPINFRA_API_KEY",
+        "reasoning_effort": "low",
+        "vision": True,
+    },
+}
+
+LLM_MODELS["kimi-cloud"] = {
+    "label": "Kimi K3.1 Pro (облако, DeepInfra)",
+    "model": "",
+    "mmproj": "",
+    "family": "kimi",
+    "ctx": 131072,
+    "history_budget": 52000,
+    "ctx_steps": [[65536, 24000], [131072, 52000], [262144, 110000]],
+    "history_messages": 2000,
+    "silence_budget_s": 90,
+    "remote": {
+        "base": "https://api.deepinfra.com/v1/openai",
+        "model": "moonshotai/Kimi-K3.1-Pro",
+        "key_env": "DEEPINFRA_API_KEY",
+        "reasoning_effort": "low",
+        "vision": True,
+    },
+}
+
+LLM_MODELS["kimi-wafer"] = {
+    "label": "Kimi K3.1 Pro (облако, Wafer)",
+    "model": "",
+    "mmproj": "",
+    "family": "kimi",
+    "ctx": 131072,
+    "history_budget": 52000,
+    "ctx_steps": [[65536, 24000], [131072, 52000], [262144, 110000]],
+    "history_messages": 2000,
+    "silence_budget_s": 90,
+    "remote": {
+        "base": "https://pass.wafer.ai/v1",
+        "model": "Kimi-K3.1-Pro",
+        "key_env": "WAFER_API_KEY",
+        "reasoning_effort": "low",
+        "vision": True,
+        "pricing": {"input": 2.00, "cached": 0.20, "output": 10.00},
+    },
+}
+
+LLM_MODELS["hy4-cloud"] = {
+    "label": "Hy4-preview (облако, DeepInfra)",
+    "model": "",
+    "mmproj": "",
+    "family": "hy4",
+    "ctx": 262144,
+    "history_budget": 110000,
+    "ctx_steps": [[65536, 24000], [131072, 52000], [262144, 110000]],
+    "history_messages": 2000,
+    "silence_budget_s": 45,
+    "remote": {
+        "base": "https://api.deepinfra.com/v1/openai",
+        "model": "tencent/Hy4-preview",
+        "key_env": "DEEPINFRA_API_KEY",
+        "reasoning_effort": "low",
+        "vision": False,
+    },
+}
+
+LLM_MODELS["deepseek-pro-cloud"] = {
+    "label": "DeepSeek V4 Pro (облако, DeepInfra)",
+    "model": "",
+    "mmproj": "",
+    "family": "deepseek-pro",
+    "ctx": 131072,
+    "history_budget": 52000,
+    "ctx_steps": [[65536, 24000], [131072, 52000], [262144, 110000]],
+    "history_messages": 2000,
+    "silence_budget_s": 90,
+    "remote": {
+        "base": "https://api.deepinfra.com/v1/openai",
+        "model": "deepseek-ai/DeepSeek-V4-Pro-0813",
+        "key_env": "DEEPINFRA_API_KEY",
+        "reasoning_effort": "low",
+        "vision": False,
+    },
+}
+
+import os as _os
+
+DEFAULT_CLOUD_CHOICE = "gemma-cloud-turbo"
+
+
+def is_remote_choice(key: str) -> bool:
+    return bool((LLM_MODELS.get(key) or {}).get("remote"))
+
+
+CUSTOM_CLOUD_KEY = "cloud-custom"
+CLOUD_KEY_ENV_PREFIX = "MAIDLINK_CLOUD_KEY_"
+CUSTOM_CLOUD_KEY_ENV = "MAIDLINK_CLOUD_API_KEY"
+CLOUD_ENDPOINTS_MAX = 24
+
+CLOUD_OFFERS: dict[str, str] = {
+    "gemma-cloud-turbo": "Быстрая и недорогая — с неё удобно начать.",
+    "kimi-wafer": "Тоньше держит характер и пишет живее; заметно дороже.",
+    "kimi-cloud": "Тоньше держит характер и пишет живее; заметно дороже.",
+}
+
+CLOUD_PROFILES: list[dict] = [
+    {"family": "gemma-cloud", "label": "Gemma 4", "marks": ("gemma",),
+     "like": "gemma-cloud-turbo", "vision": True},
+    {"family": "kimi", "label": "Kimi K3.1", "marks": ("kimi",),
+     "like": "kimi-cloud", "vision": True},
+    {"family": "deepseek", "label": "Общий", "marks": (),
+     "like": "", "vision": False},
+]
+_GENERIC_CLOUD = {
+    "ctx": 65536, "history_budget": 24000,
+    "ctx_steps": [[32768, 10000], [65536, 24000], [131072, 52000], [262144, 110000]],
+    "history_messages": 2000, "silence_budget_s": 60,
+}
+
+
+def normalize_cloud_base(base: str) -> str:
+    b = (base or "").strip().rstrip("/")
+    for tail in ("/chat/completions", "/completions", "/models"):
+        if b.lower().endswith(tail):
+            b = b[: -len(tail)].rstrip("/")
+    return b
+
+
+def cloud_host(base: str) -> str:
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(normalize_cloud_base(base))
+    except ValueError:
+        return ""
+    return parts.netloc.lower() if parts.scheme in ("http", "https") else ""
+
+
+def valid_cloud_base(base: str) -> bool:
+    return bool(cloud_host(base))
+
+
+def registry_endpoints() -> list[tuple[str, str]]:
+    seen: set[str] = set()
+    out: list[tuple[str, str]] = []
+    for key, spec in LLM_MODELS.items():
+        remote = spec.get("remote") or {}
+        if key == CUSTOM_CLOUD_KEY or not remote.get("key_env"):
+            continue
+        base = normalize_cloud_base(remote.get("base", ""))
+        if base and base.lower() not in seen:
+            seen.add(base.lower())
+            out.append((base, str(remote["key_env"])))
+    return out
+
+
+def registry_key_env(base: str) -> str:
+    host = cloud_host(base)
+    for known, env in registry_endpoints():
+        if host and cloud_host(known) == host:
+            return env
+    return ""
+
+
+def _host_slug(host: str) -> str:
+    import hashlib
+    import re
+    slug = re.sub(r"[^A-Z0-9]+", "_", host.upper()).strip("_")[:60]
+    if not slug or not host.isascii():
+        mark = hashlib.sha1(host.encode("utf-8")).hexdigest()[:10].upper()
+        slug = f"{slug}_{mark}" if slug else mark
+    return slug
+
+
+def _key_env_allowed(name, host: str) -> bool:
+    import re
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{2,120}", name):
+        return False
+    if name == CUSTOM_CLOUD_KEY_ENV or name.startswith(CLOUD_KEY_ENV_PREFIX):
+        return True
+    return any(env == name and cloud_host(base) == host
+               for base, env in registry_endpoints())
+
+
+def new_cloud_key_env(endpoints: list[dict], base: str) -> str:
+    host = cloud_host(base)
+    for e in endpoints:
+        if cloud_host(e["base"]) == host:
+            return e["key_env"]
+    known = registry_key_env(base)
+    if known:
+        return known
+    name = CLOUD_KEY_ENV_PREFIX + _host_slug(host)
+    taken = {e["key_env"] for e in endpoints}
+    out, n = name, 1
+    while out in taken:
+        n += 1
+        out = f"{name}_{n}"
+    return out
+
+
+def clean_cloud_endpoints(value) -> list[dict]:
+    profiles = {p["family"] for p in CLOUD_PROFILES}
+    out: list[dict] = []
+    for item in value if isinstance(value, list) else []:
+        if len(out) >= CLOUD_ENDPOINTS_MAX:
+            break
+        if not isinstance(item, dict):
+            continue
+        base = normalize_cloud_base(str(item.get("base") or ""))
+        if not valid_cloud_base(base) or len(base) > 500:
+            continue
+        if any(e["base"].lower() == base.lower() for e in out):
+            continue
+        host = cloud_host(base)
+        env = item.get("key_env")
+        if (registry_key_env(base)
+                or any(cloud_host(e["base"]) == host for e in out)
+                or not _key_env_allowed(env, host)
+                or any(e["key_env"] == env for e in out)):
+            env = new_cloud_key_env(out, base)
+        model = str(item.get("model") or "").strip()
+        if len(model) > 200 or any(ch.isspace() for ch in model):
+            model = ""
+        family = str(item.get("family") or "").strip().lower()
+        vision = str(item.get("vision") or "").strip().lower()
+        out.append({"base": base, "key_env": env, "model": model,
+                    "family": family if family in profiles else "",
+                    "vision": vision if vision in ("on", "off") else ""})
+    return out
+
+
+def cloud_endpoints(llm) -> list[dict]:
+    return clean_cloud_endpoints(getattr(llm, "cloud_endpoints", None))
+
+
+def find_cloud_endpoint(endpoints: list[dict], base: str) -> dict | None:
+    b = normalize_cloud_base(base).lower()
+    return next((e for e in endpoints if e["base"].lower() == b), None) if b else None
+
+
+def cloud_key_env(llm, base: str) -> str:
+    return new_cloud_key_env(cloud_endpoints(llm), base)
+
+
+def cloud_key_saved_for(llm, base: str) -> str:
+    host = cloud_host(base)
+    for e in cloud_endpoints(llm):
+        if host and cloud_host(e["base"]) == host:
+            return e["key_env"]
+    return ""
+
+
+def remember_cloud_endpoint(llm, base: str, choice: dict | None = None) -> dict:
+    eps = cloud_endpoints(llm)
+    base = normalize_cloud_base(base)
+    entry = find_cloud_endpoint(eps, base)
+    if entry is None:
+        if len(eps) >= CLOUD_ENDPOINTS_MAX:
+            raise ValueError("список адресов полон")
+        entry = {"base": base, "key_env": new_cloud_key_env(eps, base),
+                 "model": "", "family": "", "vision": ""}
+        eps.append(entry)
+    if choice:
+        entry.update(model=str(choice.get("model") or ""),
+                     family=str(choice.get("family") or ""),
+                     vision=str(choice.get("vision") or ""))
+    llm.cloud_endpoints = clean_cloud_endpoints(eps)
+    return dict(find_cloud_endpoint(llm.cloud_endpoints, base) or entry)
+
+
+def forget_cloud_endpoint(llm, base: str) -> tuple[dict | None, bool]:
+    eps = cloud_endpoints(llm)
+    entry = find_cloud_endpoint(eps, base)
+    if entry is None:
+        return None, False
+    eps.remove(entry)
+    llm.cloud_endpoints = eps
+    return entry, not any(e["key_env"] == entry["key_env"] for e in eps)
+
+
+def seed_cloud_endpoints(llm, has_key) -> bool:
+    eps = cloud_endpoints(llm)
+    before = [dict(e) for e in eps]
+
+    def add(base: str, env: str = "") -> None:
+        if len(eps) < CLOUD_ENDPOINTS_MAX and find_cloud_endpoint(eps, base) is None:
+            same_host = any(cloud_host(e["base"]) == cloud_host(base) for e in eps)
+            eps.append({"base": base, "model": "", "family": "", "vision": "",
+                        "key_env": (env if env and not same_host
+                                    else new_cloud_key_env(eps, base))})
+
+    base = normalize_cloud_base(getattr(llm, "cloud_base", ""))
+    if valid_cloud_base(base):
+        old_host = (getattr(llm, "cloud_key_host", "") or "").strip().lower()
+        legacy = (old_host and old_host == cloud_host(base)
+                  and not registry_key_env(base)
+                  and not any(e["key_env"] == CUSTOM_CLOUD_KEY_ENV for e in eps)
+                  and has_key(CUSTOM_CLOUD_KEY_ENV))
+        add(base, CUSTOM_CLOUD_KEY_ENV if legacy else "")
+        current = find_cloud_endpoint(eps, base)
+        model = (getattr(llm, "cloud_model", "") or "").strip()
+        if current is not None and not current["model"] and model:
+            current.update(model=model,
+                           family=(getattr(llm, "cloud_family", "") or ""),
+                           vision=(getattr(llm, "cloud_vision", "") or ""))
+    for known, env in registry_endpoints():
+        if has_key(env):
+            add(known, env)
+    eps = clean_cloud_endpoints(eps)
+    if eps == before:
+        return False
+    llm.cloud_endpoints = eps
+    return True
+
+
+def find_cloud_entry(base: str, model: str) -> str:
+    b = normalize_cloud_base(base).lower()
+    m = (model or "").strip().lower()
+    if not b or not m:
+        return ""
+    for key, spec in LLM_MODELS.items():
+        remote = spec.get("remote") or {}
+        if key == CUSTOM_CLOUD_KEY or not remote:
+            continue
+        if (normalize_cloud_base(remote.get("base", "")).lower() == b
+                and str(remote.get("model", "")).lower() == m):
+            return key
+    return ""
+
+
+def guess_cloud_family(model: str) -> str:
+    name = (model or "").lower()
+    for p in CLOUD_PROFILES:
+        if any(mark in name for mark in p["marks"]):
+            return p["family"]
+    return CLOUD_PROFILES[-1]["family"]
+
+
+def cloud_profile(family: str) -> dict:
+    f = (family or "").strip().lower()
+    for p in CLOUD_PROFILES:
+        if p["family"] == f:
+            return p
+    return CLOUD_PROFILES[-1]
+
+
+def custom_cloud_spec(base: str, model: str, family: str = "", vision: str = "",
+                      key_env: str = "") -> dict:
+    base = normalize_cloud_base(base)
+    model = (model or "").strip()
+    prof = cloud_profile(family or guess_cloud_family(model))
+    like = LLM_MODELS.get(prof["like"]) or _GENERIC_CLOUD
+    sees = prof["vision"] if vision not in ("on", "off") else vision == "on"
+    return {
+        "label": f"{model} (облако, {cloud_host(base)})",
+        "model": "",
+        "mmproj": "",
+        "family": prof["family"],
+        "ctx": like["ctx"],
+        "history_budget": like["history_budget"],
+        "ctx_steps": [list(p) for p in like["ctx_steps"]],
+        "history_messages": like["history_messages"],
+        "silence_budget_s": like["silence_budget_s"],
+        "remote": {
+            "base": base,
+            "model": model,
+            "key_env": key_env or new_cloud_key_env([], base),
+            "reasoning_effort": "low",
+            "vision": bool(sees),
+        },
+    }
+
+
+def resolve_cloud_choice(config: "AppConfig") -> str:
+    llm = config.llm
+    base = normalize_cloud_base(getattr(llm, "cloud_base", ""))
+    model = (getattr(llm, "cloud_model", "") or "").strip()
+    family = (getattr(llm, "cloud_family", "") or "").strip().lower()
+    vision = (getattr(llm, "cloud_vision", "") or "").strip().lower()
+    if not valid_cloud_base(base) or not model:
+        LLM_MODELS.pop(CUSTOM_CLOUD_KEY, None)
+        return ""
+    known = find_cloud_entry(base, model)
+    if known and not family and vision not in ("on", "off"):
+        LLM_MODELS.pop(CUSTOM_CLOUD_KEY, None)
+        return known
+    LLM_MODELS[CUSTOM_CLOUD_KEY] = custom_cloud_spec(base, model, family, vision,
+                                                     cloud_key_env(llm, base))
+    return CUSTOM_CLOUD_KEY
+
+
+def remember_model_choice(config: "AppConfig", choice: str) -> None:
+    config.llm.cloud_choice = choice if is_remote_choice(choice) else "off"
+
+
+def persisted_model_choice(config: "AppConfig") -> str:
+    live = config.llm.model_choice
+    if not is_remote_choice(live):
+        return live
+    local = config.llm.local_model_choice
+    return local if local in LLM_MODELS and not is_remote_choice(local) else "gemma"
+
+
+def boot_model_choice(config: "AppConfig") -> str:
+    resolve_cloud_choice(config)
+    saved = config.llm.model_choice
+    if saved in LLM_MODELS and not is_remote_choice(saved):
+        config.llm.local_model_choice = saved
+    local = persisted_model_choice(config) if is_remote_choice(saved) else saved
+    env = _os.environ.get("MAIDLINK_MODEL")
+    if env is not None:
+        env = env.strip().lower()
+        return env if env in LLM_MODELS else local
+    cc = (config.llm.cloud_choice or "").strip().lower()
+    return cc if is_remote_choice(cc) else local
+
 
 def model_label(key: str) -> str:
     spec = LLM_MODELS.get(key) or {}
@@ -366,6 +847,15 @@ def apply_model_choice(config: "AppConfig", choice: str) -> bool:
     config.llm.server_mmproj = spec["mmproj"]
     config.llm.family = spec["family"]
     config.llm.model_choice = choice
+    _remote = spec.get("remote") or {}
+    config.llm.remote_base = str(_remote.get("base") or "")
+    config.llm.remote_model = str(_remote.get("model") or "")
+    config.llm.remote_key_env = str(_remote.get("key_env") or "")
+    config.llm.remote_reasoning_effort = str(_remote.get("reasoning_effort") or "low")
+    config.llm.remote_vision = bool(_remote.get("vision", False))
+    config.llm.remote_pricing = dict(_remote.get("pricing") or {})
+    if not _remote:
+        config.llm.local_model_choice = choice
     _ov = (getattr(config.llm, "ctx_overrides", None) or {}).get(choice)
     ctx, hist = resolve_ctx_step(spec, _ov)
     if ctx:
@@ -377,6 +867,7 @@ def apply_model_choice(config: "AppConfig", choice: str) -> bool:
         else:
             config.llm.server_launch_args = list(args) + ["-c", str(ctx)]
     config.llm.max_history_tokens = hist
+    config.llm.max_history_messages = int(spec.get("history_messages", 300))
     config.llm.server_mtp_draft = spec.get("mtp", "")
     args = config.llm.server_launch_args
     for i, a in enumerate(args[:-1]):

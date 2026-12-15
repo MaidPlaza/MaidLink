@@ -174,7 +174,12 @@ function _coerceForDescriptor(d: SettingDescriptor, raw: unknown): boolean | str
   if (d.type === "toggle") {
     return typeof raw === "string" ? raw === "true" || raw === "1" : Boolean(raw);
   }
-  return String(raw);
+  const text = String(raw ?? "");
+  if (d.type === "select" && text === "" && typeof d.default === "string"
+      && !(d.options || []).some((o) => o.value === "")) {
+    return d.default;
+  }
+  return text;
 }
 
 export async function hydrateBackendSettings(

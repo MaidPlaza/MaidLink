@@ -311,7 +311,8 @@ export default function App() {
       if (!alive) return
       try {
         const s = await api.setupStatus()
-        if (alive) setNeedsSetup(!!s.needs_setup || s.agreement_ok === false)
+        if (alive) setNeedsSetup(!!s.needs_setup || s.agreement_ok === false
+                                 || !!(s.cloud?.active && !s.cloud.key_present))
       } catch {
         if (!alive) return
         const mig = await api.migrationStatus().catch(() => null)

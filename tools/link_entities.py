@@ -28,17 +28,17 @@ def _build_link_extract_system(deps: SemanticDeps) -> str:
 def _link_executor(parsed: dict, deps: SemanticDeps) -> SemanticResult:
     mem = deps.memory
     if mem is None:
-        return SemanticResult(ok=False, message="Память недоступна — не смогла связать.")
+        return SemanticResult(ok=False, message="Память недоступна — не ⟨смогла⟩ связать.")
     subj_name = str(parsed.get("subject") or "").strip()
     obj_name = str(parsed.get("object") or "").strip()
     predicate = str(parsed.get("predicate") or "").strip()
     if not subj_name or not obj_name or not predicate:
         return SemanticResult(ok=False,
-                              message="Не разобрала связь — скажи: кто, с кем и как связан?")
+                              message="Не ⟨разобрала⟩ связь — скажи: кто, с кем и как связан?")
 
     pred = normalize_predicate(predicate)
     if not pred:
-        return SemanticResult(ok=False, message=f"Не поняла тип связи «{predicate}».")
+        return SemanticResult(ok=False, message=f"Не ⟨поняла⟩ тип связи «{predicate}».")
 
     subj = mem.find_entity(subj_name)
     obj = mem.find_entity(obj_name)
@@ -50,7 +50,7 @@ def _link_executor(parsed: dict, deps: SemanticDeps) -> SemanticResult:
     if missing:
         return SemanticResult(
             ok=False,
-            message=f"Не нашла в памяти: {', '.join(missing)} — сначала расскажи о них.")
+            message=f"Не ⟨нашла⟩ в памяти: {', '.join(missing)} — сначала расскажи о них.")
     if subj.record_id == obj.record_id:
         return SemanticResult(ok=False, message="Это одна и та же запись — связать нельзя.")
 
@@ -111,10 +111,10 @@ LINK_ENTITIES_TOOL = make_semantic_tool(
     capability="карточки_сущностей",
     ack=("Связь ПРИНЯТА и сейчас записывается (подтверждение с итогом придёт "
          "СЛЕДУЮЩЕЙ репликой через пару секунд). СЕЙЧАС ответь ОЧЕНЬ коротко в "
-         "характере — ТОЛЬКО что приняла и сейчас свяжешь: например «Момент~», "
+         "характере — ТОЛЬКО что ⟨приняла⟩ и сейчас свяжешь: например «Момент~», "
          "«Сейчас свяжу~». НЕ говори, что уже сохранено/записано, и НЕ называй "
          "сущности — это скажет следующая реплика. НЕ вызывай link_entities снова."),
-    fail_message="Не разобрала связь — скажи иначе: кто, с кем и как связан?",
+    fail_message="Не ⟨разобрала⟩ связь — скажи иначе: кто, с кем и как связан?",
     empty_hint=("link_entities вызван без intent. Впиши одной фразой связь — "
                 "например «Виктор работает в Авито». Если связывать нечего — ответь словами."),
 )

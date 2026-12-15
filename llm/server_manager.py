@@ -40,6 +40,10 @@ class LlamaServerManager:
             return self._proc.pid
         return None
 
+    def is_remote(self) -> bool:
+        from llm import cloud
+        return cloud.is_remote(self.config)
+
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
@@ -84,6 +88,8 @@ class LlamaServerManager:
         echo = not _FROZEN
         try:
             for raw in iter(stream.readline, b""):
+                if not isinstance(raw, (bytes, bytearray)):
+                    break
                 line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
                 self._tail.append(line)
                 if fileobj is not None:
@@ -113,6 +119,8 @@ class LlamaServerManager:
             return -1
 
     def is_responsive(self, timeout_sec: float = 1.0) -> bool:
+        if self.is_remote():
+            return True
         return self._probe(timeout_sec) == 200
 
     def _check_locked(self) -> None:
@@ -239,6 +247,8 @@ class LlamaServerManager:
         print(f"[llama-mgr] VRAM settle timeout ({timeout_sec}s) — стартуем как есть")
 
     def wait_vram_released(self) -> None:
+        if self.is_remote():
+            return
         self._wait_vram_settle()
 
     def _child_env(self) -> dict | None:
@@ -247,6 +257,17 @@ class LlamaServerManager:
         return runtime_env(self.project_root, binary.parent)
 
     def start(self, log_path=None) -> None:
+        if self.is_remote():
+            if self.is_running():
+                self.stop()
+            from llm import cloud
+            if not cloud.api_key(self.config.remote_key_env):
+                raise RuntimeError(
+                    f"ключ облачной модели не найден — задайте переменную окружения "
+                    f"{self.config.remote_key_env}")
+            print(f"[llama-mgr] Облачная модель {self.config.remote_model} — "
+                  f"локальный сервер не запускаю")
+            return
         if self.is_running():
             print("[llama-mgr] Уже запущен (наш процесс)")
             return
@@ -362,6 +383,8 @@ class LlamaServerManager:
         self._check_locked()
 
     def wait_for_ready(self, timeout_sec: Optional[int] = None) -> None:
+        if self.is_remote():
+            return
         timeout = timeout_sec or self.config.server_startup_timeout_sec
         deadline = time.time() + timeout
 

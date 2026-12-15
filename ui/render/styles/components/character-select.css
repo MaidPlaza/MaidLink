@@ -758,7 +758,34 @@
   font-weight: var(--character-select-character-card-id-font-weight);
   font-size: var(--character-select-character-card-id-font-size);
   letter-spacing: var(--character-select-character-card-id-letter-spacing);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+.character-info-id.is-editable,
+.character-select-header-info-value.is-editable { cursor: text; }
+.character-info-id.is-editable:not(.is-editing):hover,
+.character-select-header-info-value.is-editable:not(.is-editing):hover {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.save-label-input {
+  display: block;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: right;
+  caret-color: currentColor;
+}
+.save-label-input::placeholder { color: currentColor; opacity: 0.35; }
+.character-select-header-info-value.is-editing { flex: 1; }
+.character-select-header-info-value .save-label-input { width: 100%; }
 .character-info-lock-status{
   position: absolute;
   right: var(--character-select-character-card-lock-right);

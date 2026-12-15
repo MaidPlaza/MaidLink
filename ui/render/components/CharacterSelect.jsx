@@ -147,11 +147,17 @@ function CardFacet() {
     </svg>
   )
 }
-function CardShade() {
+const PLATE_MIN = 96
+const PLATE_MAX = 180
+const PLATE_PAD = 9.6
+const NOTE_MAX_LEN = 16
+
+function CardShade({ plate = PLATE_MIN }) {
+  const x = 564 - plate
   return (
     <svg className="character-card-shade" viewBox="0 0 564 95" fill="none" xmlns="http://www.w3.org/2000/svg">
       <g filter="url(#character-card-shade-shadow)">
-        <path d="M532.667 0C535.139 0.000164952 537.144 2.00453 537.144 4.47656V25C537.144 27.7614 539.382 30 542.144 30H559.524C561.983 30.0004 563.979 31.9836 564 34.4375V75H473C470.239 75 468 77.2386 468 80V95H5C2.23858 95 2.01336e-08 92.7614 0 90V5C0 2.23858 2.23858 5.63724e-08 5 0H532.667Z" fill="#F4F4F4" fillOpacity="0.01"/>
+        <path d={`M532.667 0C535.139 0.000164952 537.144 2.00453 537.144 4.47656V25C537.144 27.7614 539.382 30 542.144 30H559.524C561.983 30.0004 563.979 31.9836 564 34.4375V75H${x + 5}C${x + 2.239} 75 ${x} 77.2386 ${x} 80V95H5C2.23858 95 2.01336e-08 92.7614 0 90V5C0 2.23858 2.23858 5.63724e-08 5 0H532.667Z`} fill="#F4F4F4" fillOpacity="0.01"/>
       </g>
     </svg>
   )
@@ -180,12 +186,112 @@ function PanelShape({ className = '', onClick }) {
   )
 }
 
-function CardCaps() {
+function CardCaps({ plate = PLATE_MIN }) {
   return (
-    <svg className="character-card-caps" viewBox="0 0 96 95" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <path d="M90.9998 0C93.7612 0 95.9998 2.23858 95.9998 5L96.0007 30V34.4766C96.0007 32.0046 93.9961 30.0002 91.5242 30H74.1433C71.3819 30 69.1433 27.7614 69.1433 25V4.47656C69.1433 2.00443 67.1389 0 64.6667 0H90.9998Z"/>
-      <path d="M0 80C0 77.2386 2.23858 75 5 75H96V90C96 92.7614 93.7614 95 91 95H0V80Z"/>
+    <svg className="character-card-caps" style={{ width: plate }} viewBox={`0 0 ${plate} 95`} fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path transform={`translate(${plate - PLATE_MIN} 0)`} d="M90.9998 0C93.7612 0 95.9998 2.23858 95.9998 5L96.0007 30V34.4766C96.0007 32.0046 93.9961 30.0002 91.5242 30H74.1433C71.3819 30 69.1433 27.7614 69.1433 25V4.47656C69.1433 2.00443 67.1389 0 64.6667 0H90.9998Z"/>
+      <path d={`M0 80C0 77.2386 2.23858 75 5 75H${plate}V90C${plate} 92.7614 ${plate - 2.2386} 95 ${plate - 5} 95H0V80Z`}/>
     </svg>
+  )
+}
+
+function SaveLabel({ character: c, as: Tag = 'div', className, style, editable = true,
+                     fillInput = false, onWidth, onSaved }) {
+  const passport = c.instance_id || c.baseline_id || c.id
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [pending, setPending] = useState(null)
+  const boxRef = useRef(null)
+  const inputRef = useRef(null)
+  const closedRef = useRef(true)
+  const note = pending ?? (c.note || '')
+  useEffect(() => { setPending(null) }, [c.note])
+  useEffect(() => {
+    if (!editable) { closedRef.current = true; setEditing(false) }
+  }, [editable])
+  useEffect(() => {
+    if (editing) { inputRef.current?.focus(); inputRef.current?.select() }
+  }, [editing])
+  useEffect(() => {
+    if (onWidth && boxRef.current) onWidth(boxRef.current.offsetWidth)
+  })
+
+  function begin(e) {
+    if (!editable || editing) return
+    e.stopPropagation()
+    closedRef.current = false
+    setDraft(note)
+    setEditing(true)
+  }
+  function cancel() {
+    closedRef.current = true
+    setEditing(false)
+  }
+  async function commit() {
+    if (closedRef.current) return
+    closedRef.current = true
+    setEditing(false)
+    const next = draft.replace(/\s+/g, ' ').trim().slice(0, NOTE_MAX_LEN)
+    if (next === note) return
+    setPending(next)
+    let r = null
+    try { r = await api.setCharacterNote(c.id, next) } catch {}
+    if (!r?.ok) { setPending(null); return }
+    setPending(r.note ?? next)
+    onSaved?.()
+  }
+  function onKey(e) {
+    e.stopPropagation()
+    if (e.key === 'Enter') { e.preventDefault(); commit() }
+    else if (e.key === 'Escape') { e.preventDefault(); cancel() }
+  }
+
+  const hint = !editable ? undefined
+    : note ? `ID: ${passport} — нажмите, чтобы изменить заметку`
+    : 'Нажмите, чтобы подписать сейв'
+  return (
+    <Tag
+      ref={boxRef}
+      className={`${className}${editable ? ' is-editable' : ''}${editing ? ' is-editing' : ''}${note ? ' has-note' : ''}`}
+      style={style}
+      title={editing ? undefined : hint}
+      onClick={begin}
+    >
+      {editing ? (
+        <input
+          ref={inputRef}
+          className="save-label-input"
+          value={draft}
+          maxLength={NOTE_MAX_LEN}
+          placeholder={passport}
+          style={fillInput ? undefined : { width: `${Math.max(draft.length, passport.length)}ch` }}
+          spellCheck={false}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={onKey}
+          onBlur={commit}
+          onClick={(e) => e.stopPropagation()}
+        />
+      ) : (note || passport)}
+    </Tag>
+  )
+}
+
+function CardIdPlate({ character, ink, selected, onSaved }) {
+  const [textWidth, setTextWidth] = useState(0)
+  const plate = Math.min(PLATE_MAX, Math.max(PLATE_MIN, Math.round(textWidth + PLATE_PAD)))
+  return (
+    <>
+      <CardShade plate={plate} />
+      <CardCaps plate={plate} />
+      <SaveLabel
+        character={character}
+        className="character-info-id"
+        style={{ color: ink, maxWidth: PLATE_MAX - PLATE_PAD }}
+        editable={selected}
+        onWidth={setTextWidth}
+        onSaved={onSaved}
+      />
+    </>
   )
 }
 
@@ -398,7 +504,13 @@ export default function CharacterSelect({
             <dl className="character-select-header-info">
               <div className="character-select-header-info-row">
                 <dt>ID</dt>
-                <dd>{activeCharacter.instance_id || activeCharacter.baseline_id || activeCharacter.id}</dd>
+                <SaveLabel
+                  as="dd"
+                  character={activeCharacter}
+                  className="character-select-header-info-value"
+                  fillInput
+                  onSaved={onRefresh}
+                />
               </div>
               <div className="character-select-header-info-row">
                 <dt>ВМЕСТЕ</dt>
@@ -524,12 +636,12 @@ export default function CharacterSelect({
 
                 </div>
               </div>
-              <CardShade />
-
-              <CardCaps />
-              <div className="character-info-id" style={{ color: cardInk(c) }}>
-                  {c.instance_id || c.baseline_id || c.id}
-              </div>
+              <CardIdPlate
+                character={c}
+                ink={cardInk(c)}
+                selected={c.id === selectedId}
+                onSaved={onRefresh}
+              />
               <div className="character-info-lock-status">
                 {!c.is_protected ? (
                 <svg width="18" height="18" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">

@@ -38,9 +38,19 @@ class ConversationHistory:
         self.max_tokens = max_tokens
         self.messages: list[dict] = []
         self.session_log: list[dict] = []
+        self.forms = None
+
+    def _plain(self, content):
+        if self.forms is None or not content:
+            return content
+        try:
+            return self.forms(content)
+        except Exception as e:
+            print(f"[history] forms fail: {type(e).__name__}: {e}")
+            return content
 
     def add(self, role: str, content: str, mood: dict | None = None):
-        msg = {"role": role, "content": content}
+        msg = {"role": role, "content": self._plain(content)}
         if mood:
             msg["mood"] = mood
         self.messages.append(msg)
@@ -59,6 +69,11 @@ class ConversationHistory:
         if msg.get("content") is None:
             msg = dict(msg)
             msg["content"] = ""
+        elif self.forms is not None:
+            plain = self._plain(msg["content"])
+            if plain != msg["content"]:
+                msg = dict(msg)
+                msg["content"] = plain
         self.messages.append(msg)
         self.session_log.append(msg)
         self._trim()
@@ -78,3 +93,4 @@ class ConversationHistory:
     def clear(self):
         self.messages.clear()
         self.session_log.clear()
+        self.session_seq = getattr(self, "session_seq", 0) + 1

@@ -12,8 +12,8 @@ _MONTHS_RU = [
 ]
 
 
-def handle_get_time(args: dict, ctx: ToolContext) -> str:
-    now = datetime.now()
+def moment_text(now: datetime | None = None) -> str:
+    now = now or datetime.now()
     h = now.hour
     if h < 5 or h >= 23:
         period = "ночь"
@@ -26,10 +26,15 @@ def handle_get_time(args: dict, ctx: ToolContext) -> str:
     time_str = f"{now.hour}:{now.minute:02d}"
     date_human = f"{now.day} {_MONTHS_RU[now.month - 1]} {now.year}"
     iso_str = now.strftime("%Y-%m-%dT%H:%M")
-    if ctx.debug:
-        print(f"[MEM] get_time() → {iso_str}")
     return (
         f"Сейчас {time_str}, {period}, {_DAYS_RU[now.weekday()]}, "
         f"{date_human}.\n"
         f"ISO-форма для расчётов: {iso_str}."
     )
+
+
+def handle_get_time(args: dict, ctx: ToolContext) -> str:
+    text = moment_text()
+    if ctx.debug:
+        print(f"[MEM] get_time() → {text.rsplit(' ', 1)[-1].rstrip('.')}")
+    return text

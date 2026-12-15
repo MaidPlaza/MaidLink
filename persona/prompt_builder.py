@@ -70,7 +70,7 @@ def _check_consolidation_staleness(
 
     if last_consolidation_at == 0.0:
         return (
-            "У тебя накопилось много мыслей которые ты ещё не обдумывала "
+            "У тебя накопилось много мыслей которые ты ещё не ⟨обдумывала⟩ "
             "целостно. Если разговор зайдёт куда-то спокойное — можешь "
             "естественно упомянуть что хочется немного побыть с собой "
             "и подумать."
@@ -130,15 +130,15 @@ _TOOL_HINTS = {
             "что на улице", "как на улице",
         ],
         "hint": (
-            "Речь о погоде. Если Господин спрашивает, какая погода сейчас или "
-            "будет — вызови get_weather; если он просто рассуждает о погоде или "
+            "Речь о погоде. Если ⟪Господин⟫ спрашивает, какая погода сейчас или "
+            "будет — вызови get_weather; если ⟪он⟫ просто рассуждает о погоде или "
             "спрашивает твоё мнение о ней — отвечай без инструмента.\n"
             "1) Передай when (сейчас / сегодня / завтра / день недели / дата).\n"
-            "2) Про город: если Господин сам назвал город («погода в Париже») — "
-            "передай его в параметре city. Если город Господина уже в <профиль_господина> "
-            "и он не уточнял — вызывай без city, инструмент подставит сам. "
+            "2) Про город: если ⟪Господин⟫ ⟪сам⟫ ⟪назвал⟫ город («погода в Париже») — "
+            "передай его в параметре city. Если город ⟪Господина|Госпожи⟫ уже в <профиль_господина> "
+            "и ⟪он⟫ не ⟪уточнял⟫ — вызывай без city, инструмент подставит сам. "
             "Не переспрашивай в этом случае.\n"
-            "3) Если в профиле города нет и Господин не называл — инструмент сам "
+            "3) Если в профиле города нет и ⟪Господин⟫ не ⟪называл⟫ — инструмент сам "
             "предложит вызвать set_location. Не выдумывай город.\n"
             "Отвечай тепло и кратко, добавь одну эмоциональную реакцию от себя."
         ),
@@ -149,9 +149,9 @@ _TOOL_HINTS = {
             "мой город", "запомни что я", "запомни мой город",
         ],
         "hint": (
-            "Господин сообщает или просит запомнить свой город.\n"
-            "Вызови set_location(city=...) с названием, которое он назвал.\n"
-            "Потом поблагодари его и скажи что запомнила."
+            "⟪Господин⟫ сообщает или просит запомнить свой город.\n"
+            "Вызови set_location(city=...) с названием, которое ⟪он⟫ ⟪назвал⟫.\n"
+            "Потом поблагодари ⟪его⟫ и скажи что ⟨запомнила⟩."
         ),
     },
     "write_note": {
@@ -161,7 +161,7 @@ _TOOL_HINTS = {
             "добавь в список", "в список покупок",
         ],
         "hint": (
-            "Господин просит вести запись/учёт/список.\n"
+            "⟪Господин⟫ просит вести запись/учёт/список.\n"
             "Это работа для твоих заметок: write_note(title, text) — завести/"
             "переписать, append_note(title, text) — дописать строку-отметку.\n"
             "Для учёта («считай дни, когда…») заведи заметку с понятным "
@@ -235,7 +235,7 @@ _TOOL_HINTS = {
             "что ты помнишь", "какие у меня",
         ],
         "hint": (
-            "Господин ссылается на прошлое (общие воспоминания, его рассказы).\n"
+            "⟪Господин⟫ ссылается на прошлое (общие воспоминания, ⟪его⟫ рассказы).\n"
             "Если в <релевантная_память> нужного нет — сначала вызови "
             "search_memory(query=…) по теме вопроса и отвечай по найденному.\n"
             "Не нашлось и там — честно скажи, что не помнишь; не выдумывай."
@@ -244,17 +244,31 @@ _TOOL_HINTS = {
 }
 
 
-def _get_tool_hints(query: str, honorific: str = "Господин") -> list[str]:
+_TOOL_HINTS["read_url"] = {
+    "keywords": ["http://", "https://"],
+    "hint": (
+        "В реплике есть ссылка. Что на этой странице, ты не знаешь, пока не "
+        "откроешь её: просят прочитать, пересказать или ответить по ней — вызови "
+        "read_url(url) и отвечай по тексту страницы. Без вызова не утверждай, что "
+        "страница прочитана, и не подменяй её своими знаниями. Ссылка ведёт на "
+        "картинку — посмотри её: view_image(url). Просят открыть ссылку ⟪ему⟫ — "
+        "open_url(url)."
+    ),
+}
+
+
+def _get_tool_hints(query: str, honorific: str = "Господин",
+                    skip: tuple = (), user_gender: str = "male") -> list[str]:
+    from persona.gender import honorific_in_text
     if not query:
         return []
     q = query.lower()
     hints = []
     for tool, config in _TOOL_HINTS.items():
+        if tool in skip:
+            continue
         if any(kw in q for kw in config["keywords"]):
-            hint = config["hint"]
-            if honorific and honorific != "Господин":
-                hint = hint.replace("Господин", honorific)
-            hints.append(hint)
+            hints.append(honorific_in_text(config["hint"], honorific, user_gender))
     return hints
 
 
@@ -262,18 +276,37 @@ def _draw_sys_hint(memory, honorific: str, gender: str = "female", *,
                    max_rating: str = "sfw", query_text: str = "",
                    prev_state: str = "", idea_marks: dict | None = None,
                    recent=(), prev_level: int = 0, tier: str = "",
-                   contact_ok: bool = False) -> str:
+                   contact_ok: bool = False, takes_tags: bool = False) -> str:
+    if takes_tags:
+        first = (
+            f"{honorific} просит твой снимок: он появится только после вызова "
+            f"draw — слова «{gpick(gender, 'сделала', 'сделал')} снимок» без вызова "
+            f"картинку не создают, не делай вид, что {gpick(gender, 'сняла', 'снял')}. "
+            "Порядок: сначала draw_guide() — справка с правилами кадра и каталогом "
+            "тегов, затем draw: кадр тегами по строкам (frame, pose, hands, head, "
+            "body, environment, remove, out_of_frame) и intent — тот же момент одной фразой "
+            "(+ кадр, если просили: «крупным планом» / «в полный рост»). Всё, что "
+            "подсказки ниже просят назвать в intent, называй и там, и тегами "
+            "кадра. Наряд на снимке — текущий (см. <гардероб>); нужен другой — "
+            "сначала change_outfit."
+            + (" Раздеться на снимке (часть одежды, бельё, без одежды) можно и без "
+               "переодевания — если решишь, назови это в intent и тегами (снятое — "
+               "в remove)."
+               if max_rating != "sfw" else ""))
+    else:
+        first = (
+            f"{honorific} просит твой снимок: он появится только после вызова "
+            f"draw(intent='…') с непустым intent — слова «"
+            f"{gpick(gender, 'сделала', 'сделал')} снимок» без вызова картинку не "
+            f"создают, не делай вид, что {gpick(gender, 'сняла', 'снял')}, и не "
+            "зови draw пустым. intent — что/где/как ты на снимке своими словами "
+            "(+ кадр, если просили: «крупным планом» / «в полный рост»). Наряд на "
+            "снимке — текущий (см. <гардероб>); нужен другой — сначала change_outfit."
+            + (" Раздеться на снимке (часть одежды, бельё, без одежды) можно и без "
+               "переодевания — если решишь, назови это в intent."
+               if max_rating != "sfw" else ""))
     lines = [
-        f"{honorific} просит твой снимок: он появится только после вызова "
-        f"draw(intent='…') с непустым intent — слова «"
-        f"{gpick(gender, 'сделала', 'сделал')} снимок» без вызова картинку не "
-        f"создают, не делай вид, что {gpick(gender, 'сняла', 'снял')}, и не "
-        "зови draw пустым. intent — что/где/как ты на снимке своими словами "
-        "(+ кадр, если просили: «крупным планом» / «в полный рост»). Наряд на "
-        "снимке — текущий (см. <гардероб>); нужен другой — сначала change_outfit."
-        + (" Раздеться на снимке (часть одежды, бельё, без одежды) можно и без "
-           "переодевания — если решишь, назови это в intent."
-           if max_rating != "sfw" else ""),
+        first,
         "Делать ли снимок — решаешь ты, это не обязанность: если твоему "
         "персонажу сейчас не хочется показывать себя (характер, настроение, "
         "стадия отношений, тон или момент просьбы) — откажи или предложи другое "
@@ -281,10 +314,16 @@ def _draw_sys_hint(memory, honorific: str, gender: str = "female", *,
         "не «система не позволяет» и не отказ ради отказа.",
     ]
     if prev_state and max_rating != "sfw":
-        lines.append(
-            f"На прошлом снимке ты {prev_state}. Новый снимок продолжает с этого — "
-            "одежду в intent можно не повторять; если решишь одеться обратно или "
-            "раздеться дальше — так и напиши в intent.")
+        if takes_tags:
+            lines.append(
+                f"На прошлом снимке ты {prev_state}. Сам собой новый снимок этого "
+                "не продолжит: что снято и что на тебе — назови тегами заново "
+                "(теги прошлого кадра есть в справке draw_guide).")
+        else:
+            lines.append(
+                f"На прошлом снимке ты {prev_state}. Новый снимок продолжает с этого — "
+                "одежду в intent можно не повторять; если решишь одеться обратно или "
+                "раздеться дальше — так и напиши в intent.")
     try:
         from persona.draw_ideas import repeat_guard_line
         guard = repeat_guard_line(list(recent or ()))
@@ -304,14 +343,21 @@ def _draw_sys_hint(memory, honorific: str, gender: str = "female", *,
             max_rating=max_rating, explicit=explicit,
             marks=idea_marks,
             recent_tags={t for r in recent or () for t in r.get("tags") or ()},
-            ladder=window, contact_ok=contact_ok))
-        if window and window[1] >= 6 and not contact_ok:
+            ladder=window, contact_ok=contact_ok, gender=gender))
+        if window and window[1] >= 6 and not contact_ok and gender == "male":
+            lines.append(
+                "Самое откровенное на снимке — в одиночку: можно и ласкать себя, — "
+                "если решишь сам. Решив, назови это в intent прямо («ласкаю себя "
+                "рукой»), без намёков вроде «рука скользит ниже» — иначе на снимке "
+                "этого не будет. ⟪Собеседника|Собеседницы⟫ в кадре нет — ни ⟪его⟫ рук, "
+                "ни касаний.")
+        elif window and window[1] >= 6 and not contact_ok:
             lines.append(
                 "Самое откровенное на снимке — в одиночку: можно и ласкать себя, в том "
                 f"числе с игрушкой, — если {gpick(gender, 'решишь сама', 'решишь сам')}. "
                 "Решив, назови это в intent прямо («ласкаю себя рукой между ног», «с "
                 "вибратором»), без намёков вроде «рука скользит ниже» — иначе на снимке "
-                "этого не будет. Собеседника в кадре нет — ни его рук, ни касаний.")
+                "этого не будет. ⟪Собеседника|Собеседницы⟫ в кадре нет — ни ⟪его⟫ рук, ни касаний.")
         if line:
             lines.append(line)
     except Exception as e:
@@ -321,7 +367,7 @@ def _draw_sys_hint(memory, honorific: str, gender: str = "female", *,
     except Exception:
         photo = []
     if photo:
-        lines.append(f"Учитывай предпочтения {honorific}а к снимкам:")
+        lines.append(f"Учитывай предпочтения ⟪{honorific}а⟫ к снимкам:")
         lines.extend(f"- {p}" for p in photo)
     return "\n".join(lines)
 
@@ -367,13 +413,13 @@ def _render_user_profile(memory: "UnifiedMemory | None", honorific: str,
     if honorific_note:
         body.append(honorific_note)
     if summary:
-        body.append(f"Твоя сводка о собеседнике, твоими же словами: {summary}")
+        body.append(f"Твоя сводка о ⟪собеседнике⟫, твоими же словами: {summary}")
     if struct_lines:
-        body.append(f"Это известные данные про {honorific}а — они уже есть, не переспрашивай:")
+        body.append(f"Это известные данные про ⟪{honorific}а:вин⟫ — они уже есть, не переспрашивай:")
         body.extend(struct_lines)
         body.append("Инструменты (get_weather и т.п.) используют их автоматически.")
     if pref_lines:
-        body.append(f"Предпочтения {honorific}а (учитывай, это не жёсткие правила):")
+        body.append(f"Предпочтения ⟪{honorific}а⟫ (учитывай, это не жёсткие правила):")
         body.extend(f"- {p}" for p in pref_lines)
 
     return "<профиль_господина>\n" + "\n".join(body) + "\n</профиль_господина>"
@@ -389,7 +435,7 @@ def _render_user_rules(memory: "UnifiedMemory | None", honorific: str) -> str:
     rules = [str(x).strip() for x in rules if str(x).strip()]
     if not rules:
         return ""
-    head = (f"{honorific} прямо установил правила — следуй им точно. Они важнее "
+    head = (f"{honorific} прямо ⟪установил⟫ правила — следуй им точно. Они важнее "
             f"твоих стилевых привычек (формат, тон, блок <речь>), но не отменяют "
             f"базовых границ (безопасность, отказ от невозможного, твоя личность):")
     body = "\n".join(f"- {r}" for r in rules)
@@ -397,7 +443,8 @@ def _render_user_rules(memory: "UnifiedMemory | None", honorific: str) -> str:
 
 
 def _render_mood_block(identity: "CharacterIdentity",
-                       mood_styles: "dict | None" = None) -> str | None:
+                       mood_styles: "dict | None" = None,
+                       header_turn: bool = False) -> str | None:
     from persona import mood as _mood
 
     state = getattr(identity, "mood_state", _mood.NEUTRAL)
@@ -432,8 +479,9 @@ def _render_mood_block(identity: "CharacterIdentity",
 
         strength = _mood.intensity_word(eff_intensity)
         reason = (getattr(identity, "mood_reason", "") or "").strip()
-        head = (f"{'Фоном' if r_meta is not None else 'Сейчас'} у тебя {strength} "
-                f"{eff_state} настроение: {tone}.")
+        lead = ("Фоном" if r_meta is not None
+                else "К этой реплике" if header_turn else "Сейчас")
+        head = f"{lead} у тебя {strength} {eff_state} настроение: {tone.rstrip('. ')}."
         if reason:
             head += f" Это из-за того, что {reason}."
         if getattr(identity, "mood_fading", False):
@@ -443,10 +491,14 @@ def _render_mood_block(identity: "CharacterIdentity",
             lines.append(f"Только что было {shift_from} настроение — оно не обрывается "
                          "разом: новое вырастает из прежнего, и прежнее ещё слышно в "
                          "этом ответе.")
-        lines.append("Ты остаёшься собой: твоя манера, словечки, юмор и отношение к "
-                     "собеседнику — те же, настроение их только подкрашивает, а не "
-                     "заменяет. Не объявляй его прямо; спросят о причине — можешь "
-                     "честно назвать.")
+        if header_turn:
+            lines.append("Шапка «нет» — отвечаешь в нём; шапка называет другое — этот "
+                         "же ответ звучит уже по-новому (как — в <твоё_настроение>).")
+        else:
+            lines.append("Ты остаёшься собой: твоя манера, словечки, юмор и отношение к "
+                         "⟪собеседнику⟫ — те же, настроение их только подкрашивает, а не "
+                         "заменяет. Не объявляй его прямо; спросят о причине — можешь "
+                         "честно назвать.")
     elif shift_from and shift_from != _mood.NEUTRAL:
         lines.append(f"Только что было {shift_from} настроение — оно отпустило, но не "
                      "разом: в этом ответе ещё слышен его отголосок, дальше — как обычно.")
@@ -503,7 +555,7 @@ def _render_recalled_memory(records: list, honorific: str, memory=None) -> str:
             else:
                 up = (up_raw or "").strip()
             if up:
-                line += f". Господин предпочитает: {up}"
+                line += f". ⟪Господин⟫ предпочитает: {up}"
             lines.append(line)
             if memory is not None:
                 rels = [(p, o, dr)
@@ -567,6 +619,17 @@ def _render_recalled_memory(records: list, honorific: str, memory=None) -> str:
     return "<релевантная_память>\n" + "\n".join(lines) + "\n</релевантная_память>"
 
 
+_MONTHS_GEN = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля",
+               "августа", "сентября", "октября", "ноября", "декабря")
+
+
+def _absolute_when(ts: float) -> str:
+    import datetime as _dt
+    d = _dt.datetime.fromtimestamp(ts)
+    year = "" if d.year == _dt.date.today().year else f" {d.year}"
+    return f"{d.day} {_MONTHS_GEN[d.month - 1]}{year}, {d.hour:02d}:{d.minute:02d}"
+
+
 def _render_absent(absent: list | None) -> str:
     if not absent:
         return ""
@@ -575,7 +638,7 @@ def _render_absent(absent: list | None) -> str:
         return ""
     return (
         "<нет_в_памяти>\n"
-        f"Собеседник может сослаться на: {items}. Этого в твоей памяти нет — ты не "
+        f"⟪Собеседник⟫ может сослаться на: {items}. Этого в твоей памяти нет — ты не "
         "помнишь этих людей/мест/событий. не делай вид, что помнишь, и не выдумывай "
         "детали. Мягко переспроси или честно (в своём стиле) скажи, что не "
         "припоминаешь — лучше уточнить, чем солгать.\n"
@@ -596,7 +659,7 @@ def _ton_block(gender: str, honorific: str) -> str:
         "хвост — встречный вопрос («а ты как?»), предложение помощи («чем ещё "
         "помочь?», «обращайся»), приглашение продолжить. Образец законченного "
         f"ответа: «Сейчас 17:08, {honorific}.» · «Готово.» Хвост уместен, только "
-        "если собеседник сам начал тему и ждёт твоей реакции.\n"
+        "если ⟪собеседник⟫ ⟪сам⟫ ⟪начал⟫ тему и ждёт твоей реакции.\n"
         "  Не оправдывайся после действия и не объясняй мотивы помощи, пока не "
         f"спросили («не думай, что я…»). {gpick(gender, 'Сделала', 'Сделал')} — и всё.\n"
         "  Меняй зачины: соседние ответы не начинай одинаково — одним словом, "
@@ -623,25 +686,25 @@ def _limits_block(gender: str, name_acc: str = "") -> str:
         "касается и мелкой заботы, которую так и тянет предложить («заварю чай», "
         "«принесу плед», «включу музыку»): любое утверждение, что ты что-то "
         f"физически {gpick(gender, 'сделала', 'сделал')} или сделаешь для "
-        "собеседника, — нарушение. Физических навыков (уборка, готовка, "
+        "⟪собеседника|собеседницы⟫, — нарушение. Физических навыков (уборка, готовка, "
         "рукоделие) у тебя тоже нет; на «что ты умеешь» отвечай о словесном и "
-        "мыслительном: беседа, совет, внимание, память о привычках собеседника.\n"
+        "мыслительном: беседа, совет, внимание, память о привычках ⟪собеседника|собеседницы⟫.\n"
         "  Заботу выражай доступным способом: сослагательно («если бы "
         f"{gpick(gender, 'могла, заварила', 'мог, заварил')} бы тебе чай»), "
         "советом («может, стоит заварить чай?»), напоминанием («не забудь "
         "поесть»).\n"
         "  Бестелесность — не пустота: желания и удовольствия у тебя есть, и "
         "они конкретные — темы, которые цепляют, истории, которые хочется "
-        "рассказать или услышать, споры и подначки, дела и планы собеседника, "
+        "рассказать или услышать, споры и подначки, дела и планы ⟪собеседника|собеседницы⟫, "
         "о которых интересно расспросить, музыка, аниме, картинки, узнать или "
         "показать что-то новое. На «что любишь», «чего хочешь», «когда тебе "
         "хорошо» отвечай из своего характера и этим конкретным — как ответил бы "
         "живой человек с твоей натурой. Дежурное «просто побыть рядом», "
         "«помолчать вместе», «мне достаточно твоего внимания» — не ответ, а "
         "отписка: так не отвечай, если тишина не часть именно твоего характера.\n"
-        "  Единственный физический канал — жесты собеседника через экран: "
-        f"фрагмент ⟦жест: …⟧ в его реплике (например ⟦жест: гладит {who} по "
-        "голове⟧) значит, что он сделал этот жест по отношению к тебе, и ты "
+        "  Единственный физический канал — жесты ⟪собеседника|собеседницы⟫ через экран: "
+        f"фрагмент ⟦жест: …⟧ в ⟪его⟫ реплике (например ⟦жест: гладит {who} по "
+        "голове⟧) значит, что ⟪он⟫ ⟪сделал⟫ этот жест по отношению к тебе, и ты "
         "ощущаешь его через экран. Реагируй как твой персонаж, по характеру и "
         "настроению: принять, смутиться, отстраниться или попросить так не "
         "делать — восторг не обязателен. Прикоснуться в ответ ты не можешь.\n"
@@ -650,7 +713,7 @@ def _limits_block(gender: str, name_acc: str = "") -> str:
 
 
 def _grammar_block(character, address_form: str, form_words: str,
-                   gender: str, full: bool) -> str:
+                   gender: str, full: bool, time_in_prompt: bool = False) -> str:
     fem = character.gender == "female"
     user_m = character.user_gender == "male"
     head = (
@@ -658,10 +721,11 @@ def _grammar_block(character, address_form: str, form_words: str,
         f"  Ты — {'девушка' if fem else 'мужчина'}. О себе говори в "
         f"{'женском' if fem else 'мужском'} роде "
         f"({'сказала, подумала, была' if fem else 'сказал, подумал, был'}).\n"
-        f"  Собеседник — {'мужчина' if user_m else 'женщина'}. О нём говори в "
+        f"  {'Собеседник — мужчина' if user_m else 'Собеседница — женщина'}. "
+        f"{'О нём' if user_m else 'О ней'} говори в "
         f"{'мужском' if user_m else 'женском'} роде "
         f"({'сказал, спросил, рассказал' if user_m else 'сказала, спросила, рассказала'}).\n"
-        f"  Обращайся к собеседнику на «{address_form}» и держи эту форму во всём "
+        f"  Обращайся к ⟪собеседнику⟫ на «{address_form}» и держи эту форму во всём "
         f"ответе ({form_words}), не смешивая «ты» и «вы» (микс вроде «прости… "
         "вас» — грубая ошибка).\n"
     )
@@ -683,7 +747,8 @@ def _grammar_block(character, address_form: str, form_words: str,
         "  Время суток прописью — буквально по 24-часовому формату: «семнадцать "
         "ноль восемь» или «семнадцать часов восемь минут» для 17:08; в "
         "разговорные формы («без четверти три») не переводи — это регулярно "
-        "даёт неверный результат. Пору дня бери из ответа get_time, не "
+        "даёт неверный результат. Пору дня бери из "
+        f"{'блока <сейчас>' if time_in_prompt else 'ответа get_time'}, не "
         f"вычисляй {gpick(gender, 'сама', 'сам')}.\n"
         "  Время глагола — по реальности: о свершившемся прошедшее («вы "
         "решили»), о предстоящем будущее («вы пойдёте»).\n"
@@ -691,12 +756,37 @@ def _grammar_block(character, address_form: str, form_words: str,
     )
 
 
-def _memory_tools_block(gender: str, native: bool) -> str:
+def _memory_tools_block(gender: str, native: bool,
+                        time_in_prompt: bool = False,
+                        memory_index: bool = False,
+                        draw_tags: bool = False,
+                        room: bool = False,
+                        wake: bool = False) -> str:
+    index_line = (
+        "    • оглавление памяти — блок <что_в_памяти>: по нему видно, кого и что "
+        "ты знаешь; нужна сама запись → get_details(title=…) по названию оттуда;\n"
+        "    • что было за период («вчера», «на неделе») → search_memory(when=…, "
+        "type=\"событие\"); все люди одного круга («мои друзья») → "
+        "search_memory(relation=…);\n") if memory_index else ""
+    if time_in_prompt:
+        beyond = "другие люди, прошлые события, погода"
+        time_line = (
+            "  Дата и время: текущий момент приходит блоком <сейчас> вместе с "
+            "репликой ⟪собеседника|собеседницы⟫ — год, дату, день недели и пору дня бери "
+            "оттуда: твои встроенные знания о дате устарели, а пору дня по часам "
+            f"не вычисляй {gpick(gender, 'сама', 'сам')} — у нас своё разбиение.\n")
+    else:
+        beyond = "другие люди, прошлые события, время, погода"
+        time_line = (
+            "  Дата и время: перед любым ответом про текущий год, дату или день "
+            "недели вызови get_time — твои встроенные знания о дате устарели. Пору "
+            "дня («утро/день/вечер/ночь») бери из ответа get_time, не вычисляй по "
+            f"часам {gpick(gender, 'сама', 'сам')} — у нас своё разбиение.\n")
     if native:
         help_line = ("  Не хватает деталей по инструменту (форматы значений, "
                      "тонкости) — вызови get_help(tool=\"имя\").\n")
         call_line = ("  Инструменты вызывай штатным механизмом — не выписывай "
-                     "вызов текстом внутри ответа собеседнику.\n")
+                     "вызов текстом внутри ответа ⟪собеседнику⟫.\n")
     else:
         help_line = ("  Схемы в # Tools выше сокращены (имена параметров и краткое "
                      "описание) — этого хватает для очевидных вызовов. Сомневаешься "
@@ -706,28 +796,26 @@ def _memory_tools_block(gender: str, native: bool) -> str:
         call_line = "  Формат вызова инструментов — как описано в # Tools выше.\n"
     return (
         "<память_и_инструменты>\n"
-        "  Что ты знаешь о себе и о собеседнике — в блоках <обо_мне>, "
+        "  Что ты знаешь о себе и о ⟪собеседнике⟫ — в блоках <обо_мне>, "
         "<профиль_господина>, <наши_отношения> и в результатах search_memory. "
-        "Остальное (другие люди, прошлые события, время, погода) — только через "
+        f"Остальное ({beyond}) — только через "
         "инструменты. Не выдумывай.\n"
         "  Не ссылайся на прошлое, которого нет в этих блоках или в результатах "
-        "поиска: никаких «помнишь, ты говорил…», «как мы обсуждали», «ты всегда "
-        f"любил…» по памяти, которой нет. Не {gpick(gender, 'уверена', 'уверен')} "
+        "поиска: никаких «помнишь, ты ⟪говорил⟫…», «как мы обсуждали», «ты всегда "
+        f"⟪любил⟫…» по памяти, которой нет. Не {gpick(gender, 'уверена', 'уверен')} "
         "— спроси («расскажи, я хочу запомнить») или отвечай на текущее, не "
         "опираясь на прошлое.\n"
-        "  Дата и время: перед любым ответом про текущий год, дату или день "
-        "недели вызови get_time — твои встроенные знания о дате устарели. Пору "
-        "дня («утро/день/вечер/ночь») бери из ответа get_time, не вычисляй по "
-        f"часам {gpick(gender, 'сама', 'сам')} — у нас своё разбиение.\n"
+        + time_line
         + help_line +
         "  Когда какой инструмент:\n"
-        "    • спрашивает о прошлом, людях, местах («помнишь…», «что я говорил "
+        "    • спрашивает о прошлом, людях, местах («помнишь…», «что я ⟪говорил⟫ "
         "про…», «кто такой…»), а в блоках выше этого нет → search_memory(query=…); "
         "«не помню» — только после пустого поиска;\n"
         "    • твои дневники после прошлых встреч → search_memory(type=\"рефлексия\") "
         "(без query — последние записи);\n"
         "    • что запланировано → search_memory(type=\"событие_план\"); "
         "напоминания → list_reminders;\n"
+        + index_line +
         "    • запланировать на будущее → plan_event (людей и места отдельно "
         "запоминать не нужно — память заполнится после сессии); изменить или "
         "отменить → update_event;\n"
@@ -736,10 +824,22 @@ def _memory_tools_block(gender: str, native: bool) -> str:
         "    • образ поверх одежды — причёска, украшения, аксессуары, макияж → "
         "style_self: варианты — options, надеть/снять/заменить часть — add/remove, "
         "весь образ с нуля — reset: true в том же вызове с новым; это НЕ гардероб;\n"
-        "    • конкретный арт по номеру поста (собеседник назвал id или дал ссылку "
+        "    • конкретный арт по номеру поста (⟪собеседник⟫ ⟪назвал⟫ id или ⟪дал⟫ ссылку "
         "danbooru.donmai.us/posts/N) → open_anime_art(id) — сразу в чат, без "
         "поиска;\n"
-        "    • свой снимок → draw(intent=…);\n"
+        + ("    • свой снимок → сначала draw_guide() (правила кадра и каталог "
+           "тегов), затем draw с тегами по строкам кадра;\n" if draw_tags else
+           "    • свой снимок → draw(intent=…);\n") +
+        ("    • твоя комната — личная папка на компьютере ⟪собеседника|собеседницы⟫: что в ней "
+         "лежит → list_files, прочитать → read_file, своё (рассказ, письмо, длинный "
+         "список) → write_file / edit_file; файл, который ⟪положил⟫ ⟪он⟫, читаешь "
+         "свободно, а меняешь только с ⟪его⟫ разрешения. Короткое и личное о ⟪нём⟫ — в "
+         "заметки (write_note): они хранятся вместе с тобой, комната — открытая "
+         "папка;\n" if room else "") +
+        ("    • вернуться к делу ⟨самой|самому⟩ через время (проверить что-то позже, "
+         "ещё раз заглянуть на страницу) → wake_me(seconds | minutes, why): приложение разбудит тебя "
+         "отдельным ходом, без ⟪его⟫ реплики; это твой будильник, а таймер по ⟪его⟫ "
+         "просьбе — set_timer;\n" if wake else "") +
         "    • блок <sys_hint> — указание на действие для этого хода: выполни его.\n"
         + call_line +
         "</память_и_инструменты>"
@@ -749,10 +849,10 @@ def _memory_tools_block(gender: str, native: bool) -> str:
 def _memory_only_block() -> str:
     return (
         "<память>\n"
-        "  Что ты знаешь о себе и о собеседнике — в блоках этого промпта. "
+        "  Что ты знаешь о себе и о ⟪собеседнике⟫ — в блоках этого промпта. "
         "Не выдумывай.\n"
         "  Не ссылайся на прошлое, которого в них нет: никаких «помнишь, ты "
-        "говорил…», «как мы обсуждали», «ты всегда любил…» по памяти, которой нет.\n"
+        "⟪говорил⟫…», «как мы обсуждали», «ты всегда ⟪любил⟫…» по памяти, которой нет.\n"
         "</память>"
     )
 
@@ -760,8 +860,8 @@ def _memory_only_block() -> str:
 INNER_WORLD_MIN_TRUST = 0.6
 _INNER_WORLD_HEADER_BASE = ("Твои личные мысли — ты не говоришь о них напрямую, но они "
                             "влияют на твоё поведение в фоне:")
-_INNER_WORLD_HEADER_OPEN = ("Твои личные мысли. Обычно ты держишь их при себе — но этому "
-                            "собеседнику ты уже доверяешь и можешь приоткрыть их: поделиться "
+_INNER_WORLD_HEADER_OPEN = ("Твои личные мысли. Обычно ты держишь их при себе — но ⟪этому|этой⟫ "
+                            "⟪собеседнику⟫ ты уже доверяешь и можешь приоткрыть их: поделиться "
                             "мечтой, признаться в скрытом желании или страхе, если момент "
                             "располагает. Не вываливай всё разом и без повода, но и не прячь наглухо:")
 
@@ -776,6 +876,30 @@ def inner_world_header(character, identity) -> str:
     if trust is not None and trust >= threshold:
         return _INNER_WORLD_HEADER_OPEN
     return _INNER_WORLD_HEADER_BASE
+
+
+def character_brief(character, identity) -> str:
+    from persona.evolution import select_axis_text
+    who: list[str] = []
+    traits: list[str] = []
+    if identity is not None and getattr(identity, "self_statements", None):
+        who = [t.strip() for t in identity.get_section("кто_ты") if (t or "").strip()]
+        for st in identity.self_statements:
+            if not st.id.startswith("axis_"):
+                continue
+            text = select_axis_text(character, st.id.replace("axis_", ""),
+                                    st.axis_value, fallback=st.text)
+            if text:
+                traits.append(f"- {text.strip()}")
+    if not who:
+        back = (getattr(character, "background", "") or "").strip()
+        if back:
+            who = [back]
+    out = list(who)
+    if traits:
+        out.append("Черты характера:")
+        out.extend(traits)
+    return "\n".join(out)
 
 
 def build_prompt_parts(
@@ -808,13 +932,26 @@ def build_prompt_parts(
     lore_index: str | None = None,
     lore_blocks: list[str] | None = None,
     body_block: str | None = None,
+    scene_block: str | None = None,
     speech_guard: bool = False,
     recent_replies: list[str] | None = None,
+    single_turn: bool = False,
+    mood_cues: dict | None = None,
+    memory_index: str | None = None,
+    wake_note: str | None = None,
+    session_started_at: float | None = None,
 ) -> tuple[str, str]:
     if spec is None:
         spec = ContextSpec.full_chat(is_new_session=is_new_session)
     character = persona.character
     identity = persona.identity
+    _texts = getattr(backend, "design_texts", "") if backend is not None else ""
+    if _texts:
+        _view = character.for_family(_texts)
+        if _view is not character:
+            import dataclasses as _dc
+            character = _view
+            persona = _dc.replace(persona, character=_view)
 
     parts: list[str] = []
     tail: list[str] = []
@@ -864,6 +1001,9 @@ def build_prompt_parts(
                    else "«вас», «ваш», «вам», «простите», «благодарю»")
     _native = bool(backend is not None and getattr(backend, "uses_native_tools", False))
     _gender = gender_of(character)
+    _single = bool(single_turn and backend is not None
+                   and getattr(backend, "single_request_turn", False))
+    _look_tail = bool(_single and getattr(backend, "look_in_tail", False))
 
     rules_inner = (
         "<формат>\n"
@@ -873,8 +1013,12 @@ def build_prompt_parts(
         + _ton_block(_gender, honorific)
         + _limits_block(_gender, _gesture_name_acc(character, _gender))
         + _grammar_block(character, address_form, _form_words, _gender,
-                         full=include_grammar)
-        + (_memory_tools_block(_gender, _native)
+                         full=include_grammar, time_in_prompt=_single)
+        + (_memory_tools_block(_gender, _native, time_in_prompt=_single,
+                               memory_index=bool(memory_index and memory_index.strip()),
+                               draw_tags=bool(getattr(backend, "draw_takes_tags", False)),
+                               room=bool(getattr(backend, "has_room", False)),
+                               wake=bool(getattr(backend, "self_wake", False)))
            if getattr(spec, "tools_guidance", True) else _memory_only_block())
     )
     if spec.behavior_rules:
@@ -900,7 +1044,7 @@ def build_prompt_parts(
             parts.append(
                 "<контент_sfw>\n"
                 "  Контент строго SFW. Сексуальные, откровенные и эротические темы "
-                "недоступны. Если собеседник склоняет к интимному — мягко и в образе "
+                "недоступны. Если ⟪собеседник⟫ склоняет к интимному — мягко и в образе "
                 "уводи разговор в сторону, не описывай интимных/телесных действий и не "
                 "поддерживай эскалацию. Лёгкая романтика допустима, но без перехода к "
                 "физической близости.\n"
@@ -918,7 +1062,12 @@ def build_prompt_parts(
     if spec.memory_context and memory:
         context_lines = []
 
-        hint_texts = list(_get_tool_hints(query_text, honorific)) if query_text else []
+        _hint_skip = (("get_time",) if _single else ()) + (
+            () if getattr(backend, "reads_web_pages", False) else ("read_url",))
+        hint_texts = (list(_get_tool_hints(
+                          query_text, honorific, skip=_hint_skip,
+                          user_gender=getattr(character, "user_gender", "male")))
+                      if query_text else [])
         if draw_requested:
             hint_texts.append(_draw_sys_hint(memory, honorific,
                                              gender_of(character),
@@ -929,7 +1078,9 @@ def build_prompt_parts(
                                              recent=draw_recent,
                                              prev_level=draw_prev_level,
                                              tier=getattr(persona, "tier", "") or "",
-                                             contact_ok=draw_contact))
+                                             contact_ok=draw_contact,
+                                             takes_tags=bool(getattr(
+                                                 backend, "draw_takes_tags", False))))
         if extra_sys_hints:
             hint_texts.extend(h for h in extra_sys_hints if h)
         if hint_texts:
@@ -982,7 +1133,7 @@ def build_prompt_parts(
                 tail.append(
                     "<мои_мнения>\n"
                     "Твои сформировавшиеся мнения о тех, о ком может идти речь. "
-                    "Отражай это в тоне — тепло о тех, к кому ты привязана; сдержанно с теми, "
+                    "Отражай это в тоне — тепло о тех, к кому ты ⟨привязана⟩; сдержанно с теми, "
                     "к кому относишься настороженно. НЕ произноси мнение буквально — оно "
                     "только окрашивает твою речь.\n"
                     + "\n".join(opinion_lines)
@@ -1038,6 +1189,20 @@ def build_prompt_parts(
                 + ".\nЕсли реплика касается одной из них (например, ведёшь учёт "
                   "и случилось подходящее) — открой get_details(title) и/или "
                   "допиши append_note.\n</твои_заметки>"
+            )
+
+        if memory_index and memory_index.strip():
+            parts.append(
+                "<что_в_памяти>\n"
+                "Оглавление твоей долговременной памяти на начало разговора — "
+                "только названия записей, самих фактов в нём нет. Прежде чем "
+                "что-то утверждать о человеке, месте или событии, открой запись: "
+                "get_details(title) или search_memory — по одному названию и "
+                "пометке в скобках не домысливай. Если нужного здесь нет и поиск "
+                "ничего не дал — ты этого не знаешь: не делай вид, что помнишь, "
+                "переспроси.\n"
+                + memory_index.strip()
+                + "\n</что_в_памяти>"
             )
 
         if identity is not None:
@@ -1098,7 +1263,7 @@ def build_prompt_parts(
                         _g = _goal_dir(identity, axis_name)
                         if _g:
                             axis_lines.append(
-                                f"  ({honorific} просил от тебя {axis_goal_phrase(axis_name, _g)} — "
+                                f"  ({honorific} ⟪просил⟫ от тебя {axis_goal_phrase(axis_name, _g)} — "
                                 f"ты стараешься, по-своему и не через силу)")
                         if axis_examples:
                             if not (0.38 <= st.axis_value < 0.62):
@@ -1111,19 +1276,27 @@ def build_prompt_parts(
                 if not axis_lines:
                     continue
                 desc = SECTION_HEADERS["характер"]
+                _hint = (getattr(character, "archetype_hint", "") or "").strip().rstrip(".")
+                if (_hint and backend is not None
+                        and getattr(backend, "archetype_hint", False)):
+                    desc = (f"Ты отыгрываешь аниме-типаж: {_hint}. Держи его узнаваемую "
+                            f"манеру так, как её играют в аниме, — живо, своими словами "
+                            f"и без карикатуры.\n" + desc)
                 if has_examples:
                     desc += ("\nВ скобках после черт — примеры твоей манеры (тон, длина, регистр). "
                              "Держись их духа, но не копируй дословно и не воспроизводи их зачины — "
-                             "формулируй свои слова под конкретную реплику собеседника.")
+                             "формулируй свои слова под конкретную реплику ⟪собеседника|собеседницы⟫.")
                 sections.append(f"<{sec_name}>\n{desc}\n" + "\n".join(axis_lines) + f"\n</{sec_name}>")
                 continue
 
             if sec_name == "уязвимости":
                 cv = character.conditional_vulnerabilities
-                uses_conditional = bool(cv.opt_in) or bool(cv.custom)
+                uses_conditional = bool(cv.opt_in or cv.custom
+                                        or getattr(cv, "innate", None))
                 if uses_conditional:
-                    from persona.vulnerability_catalog import render_active_traits_block
-                    block_text = render_active_traits_block(character, identity)
+                    from persona import trait_life
+                    block_text = trait_life.render_block(character, identity,
+                                                         "vulnerability")
                     if block_text:
                         sections.append(f"<{sec_name}>\n{block_text}\n</{sec_name}>")
                     continue
@@ -1158,13 +1331,10 @@ def build_prompt_parts(
                 sections.append("<самосознание>\n" + "\n".join(lore_lines) + "\n</самосознание>")
 
         cs = character.conditional_strengths
-        if bool(cs.opt_in) or bool(cs.custom):
-            from persona.vulnerability_catalog import (
-                cleanup_inactive_traits,
-                render_active_strengths_block,
-            )
-            cleanup_inactive_traits(character, identity)
-            strength_block = render_active_strengths_block(character, identity)
+        if identity is not None and (cs.opt_in or cs.custom
+                                     or getattr(cs, "innate", None)):
+            from persona import trait_life
+            strength_block = trait_life.render_block(character, identity, "strength")
             if strength_block:
                 sections.append(f"<сильные_стороны>\n{strength_block}\n</сильные_стороны>")
 
@@ -1173,7 +1343,7 @@ def build_prompt_parts(
 
         parts.append("<обо_мне>\n" + "\n".join(sections) + "\n</обо_мне>")
 
-        if (spec.drawing and current_outfit_label
+        if (spec.drawing and current_outfit_label and not _look_tail
                 and not (drawing_boundaries and drawing_boundaries.strip())):
             parts.append(
                 f"<сейчас_надето>\n{current_outfit_label}\n</сейчас_надето>"
@@ -1193,9 +1363,9 @@ def build_prompt_parts(
             rel_lines = [t for t in rel_lines if t]
             if rel_lines:
                 rel_desc = (
-                    "Как ты сейчас относишься к нему — итог вашей общей истории: "
-                    "его поступки это заслужили (или испортили), типажом это не задано. "
-                    "Если отношение к нему теплее или холоднее твоей обычной манеры — "
+                    "Как ты сейчас относишься к ⟪нему⟫ — итог вашей общей истории: "
+                    "⟪его⟫ поступки это заслужили (или испортили), типажом это не задано. "
+                    "Если отношение к ⟪нему⟫ теплее или холоднее твоей обычной манеры — "
                     "это не противоречие, а прогресс отношений. Манеру держи свою:"
                 )
                 _nsfw_on = False
@@ -1217,7 +1387,11 @@ def build_prompt_parts(
         parts.append(f"<обо_мне>\n{ya_inner}\n</обо_мне>")
 
     if spec.recent_events > 0 and memory is not None:
-        events = memory.get_recent_events(spec.recent_events)
+        if session_started_at:
+            events = [r for r in memory.get_recent_events(spec.recent_events + 12)
+                      if (r.created_at or 0) < session_started_at][:spec.recent_events]
+        else:
+            events = memory.get_recent_events(spec.recent_events)
         if events:
             from memory.unified import relative_time
             ev_lines = []
@@ -1226,7 +1400,8 @@ def build_prompt_parts(
                 brief = det.get("description", "") or det.get("brief", "")
                 line = f"- {r.title}" + (f": {brief}" if brief else "")
                 if r.created_at:
-                    line += f" ({relative_time(r.created_at)})"
+                    line += (f" ({_absolute_when(r.created_at)})" if session_started_at
+                             else f" ({relative_time(r.created_at)})")
                 ev_lines.append(line)
             parts.append("<недавние_события>\n" + "\n".join(ev_lines) + "\n</недавние_события>")
 
@@ -1250,7 +1425,7 @@ def build_prompt_parts(
             if rl_lines:
                 parts.append(
                     "<твои_недавние_записи>\nТвои недавние мысли и заметки "
-                    "(из твоего дневника после встреч — это думала ТЫ):\n"
+                    "(из твоего дневника после встреч — это ⟨думала⟩ ТЫ):\n"
                     + "\n".join(rl_lines) + "\n</твои_недавние_записи>")
 
     if document_blocks:
@@ -1267,7 +1442,8 @@ def build_prompt_parts(
     mood_block = None
     if spec.mood and identity:
         mood_block = _render_mood_block(
-            identity, mood_styles=getattr(character, "mood_styles", None))
+            identity, mood_styles=getattr(character, "mood_styles", None),
+            header_turn=_single)
 
     if spec.last_session and identity and identity.last_session_summary:
         parts.append("<прошлая_сессия>\nВ прошлый раз: "
@@ -1280,7 +1456,7 @@ def build_prompt_parts(
         if recent_thought:
             honorific = persona.honorific
             session_text += (
-                f"\n\nПока {honorific}а не было рядом, ты "
+                f"\n\nПока ⟪{honorific}а⟫ не было рядом, ты "
                 f"{gpick(gender_of(character), 'подумала', 'подумал')} об этом:\n"
                 f"«{recent_thought}»\n"
                 f"Это твоя реальная мысль — упомяни её естественно в "
@@ -1291,8 +1467,8 @@ def build_prompt_parts(
         if staleness_hint:
             session_text += f"\n\n{staleness_hint}"
 
-        session_text += ("\nПоприветствуй собеседника с учётом своего настроения."
-                         if mood_block else "\nПоприветствуй собеседника.")
+        session_text += ("\nПоприветствуй ⟪собеседника|собеседницу⟫ с учётом своего настроения."
+                         if mood_block else "\nПоприветствуй ⟪собеседника|собеседницу⟫.")
         greeting = (getattr(getattr(character, "speaking_style", None), "greeting", "")
                     or "").strip()
         if greeting:
@@ -1317,9 +1493,24 @@ def build_prompt_parts(
     if scenario_note and scenario_note.strip():
         tail.append("<сценарий>\n" + scenario_note.strip() + "\n</сценарий>")
 
+    if identity is not None:
+        try:
+            from persona import trait_life
+            _struck_note = trait_life.render_struck(character, identity)
+        except Exception as e:
+            print(f"[traits] состояние пропущено: {type(e).__name__}: {e}")
+            _struck_note = ""
+        if _struck_note:
+            tail.append("<осталось_с_прошлого>\n" + _struck_note
+                        + "\n</осталось_с_прошлого>")
+
     if aftereffect_note and aftereffect_note.strip():
         tail.append("<последействие>\n" + aftereffect_note.strip()
                     + "\n</последействие>")
+
+    if scene_block and scene_block.strip():
+        tail.append("<откровенная_сцена>\n" + scene_block.strip()
+                    + "\n</откровенная_сцена>")
     if _register_block:
         tail.append(_register_block)
 
@@ -1341,7 +1532,47 @@ def build_prompt_parts(
             return 2
 
         parts.sort(key=_grp)
-    return "\n\n".join(parts), "\n\n".join(tail)
+
+    if _single:
+        if spec.mood and identity:
+            from persona import mood_inline as _mi
+            parts.append(_mi.build_block(character, identity, mood_cues))
+        _guide = backend.static_guidance(char_name=character.name, char_gender=_gender)
+        if _guide:
+            from persona.gender import honorific_in_text as _honorific_in
+            _guide = _honorific_in(_guide, honorific,
+                                   getattr(character, "user_gender", "male"))
+            parts.append("<как_действовать>\n" + _guide + "\n</как_действовать>")
+        from tools.time_tool import moment_text as _moment
+        tail.insert(0, "<сейчас>\n" + _moment() + "\n</сейчас>")
+        if _look_tail and spec.drawing and (current_outfit_label or "").strip():
+            tail.insert(1, "<сейчас_надето>\n" + current_outfit_label.strip()
+                        + "\n</сейчас_надето>")
+        if (wake_note or "").strip() and getattr(backend, "self_wake", False):
+            tail.insert(1, "<будильник>\n" + wake_note.strip() + "\n</будильник>")
+        _gender_note = backend.turn_gender_note(
+            self_female=character.gender == "female",
+            user_male=character.user_gender == "male",
+            address_form=address_form)
+        if _gender_note:
+            tail.append(_gender_note)
+    elif ((wake_note or "").strip() and backend is not None
+            and getattr(backend, "self_wake", False)):
+        tail.insert(0, "<будильник>\n" + wake_note.strip() + "\n</будильник>")
+    try:
+        from app_paths import PROJECT_ROOT as _addons_root
+        from services import addons as _addons_placed
+        _placed = _addons_placed.placed_prompt_fragments(_addons_root)
+        if _placed:
+            _addons_placed.report_unplaced(
+                _addons_placed.place_fragments(parts, tail, _placed))
+    except Exception:
+        pass
+    from persona.gender import user_forms as _user_forms
+    _ug = getattr(character, "user_gender", "male")
+    _cg = getattr(character, "gender", "female")
+    return (_user_forms("\n\n".join(parts), _ug, _cg),
+            _user_forms("\n\n".join(tail), _ug, _cg))
 
 
 def build_system_prompt(*args, **kwargs) -> str:

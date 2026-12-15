@@ -67,10 +67,16 @@
           day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit",
         })
       : "";
-    $("img").src = url;
-    $("title").textContent = when || "Снимок";
-    $("title").title = intent;
-    document.title = when ? `Снимок — ${when}` : "Снимок";
+    const chat = q.get("mode") === "chat";
+    const chatTitle = q.get("title") || "Картинка";
+    if (url) $("img").src = url;
+    if (window.maidViewer && window.maidViewer.onImage) {
+      window.maidViewer.onImage((src) => { $("img").src = src; });
+    }
+    $("title").textContent = chat ? chatTitle : (when || "Снимок");
+    $("title").title = chat ? "" : intent;
+    document.title = chat ? chatTitle : (when ? `Снимок — ${when}` : "Снимок");
+    if (chat) $("del").hidden = true;
     $("close").onclick = () => window.close();
     $("del").onclick = () => { $("del").hidden = true; $("yes").hidden = false; $("no").hidden = false; };
     $("no").onclick = () => { $("del").hidden = false; $("yes").hidden = true; $("no").hidden = true; };

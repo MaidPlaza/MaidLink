@@ -79,6 +79,8 @@ class PipelineRequest:
     snapshot_carry: dict | None = None
     recent_frames: tuple = ()
     allow_contact: bool = False
+    character_brief: str | None = None
+    dialogue: str | None = None
 
     @classmethod
     def from_persona(
@@ -113,6 +115,8 @@ class PipelineRequest:
         snapshot_carry: dict | None = None,
         recent_frames: tuple = (),
         allow_contact: bool = False,
+        character_brief: str | None = None,
+        dialogue: str | None = None,
     ) -> "PipelineRequest":
         policy = persona.outfit_policy
         return cls(
@@ -150,11 +154,17 @@ class PipelineRequest:
             snapshot_carry=snapshot_carry,
             recent_frames=tuple(tuple(f) for f in recent_frames or ()),
             allow_contact=bool(allow_contact),
+            character_brief=character_brief or None,
+            dialogue=dialogue or None,
         )
 
 
 def _safety_negative(request: "PipelineRequest", tags=(), outfit: str = "") -> list[str] | None:
     neg = list(request.safety_negative or [])
+    if _subject_male(request):
+        from drawing.ladder import is_partner_tag
+        if not any(is_partner_tag(t) for t in tags or ()):
+            neg += [t for t in MALE_SUBJECT_NEGATIVE if t not in neg]
     if request.max_rating != "sfw" and not request.allow_contact:
         from drawing.ladder import level_of, partner_negative
         if level_of(tags) >= 3:
@@ -176,6 +186,24 @@ def _subject_male(request: "PipelineRequest") -> bool:
     except Exception:
         pos = ""
     return "1boy" in {t.strip().lower() for t in pos.split(",")}
+
+
+MALE_SUBJECT_NEGATIVE = ("1girl", "breasts")
+
+
+def subject_gender_mismatch(char_gender: str, appearance_positive) -> str:
+    if isinstance(appearance_positive, dict):
+        appearance_positive = ", ".join(str(v) for v in appearance_positive.values())
+    tags = {t.strip().lower() for t in str(appearance_positive or "").split(",")}
+    male = (char_gender or "").strip().lower() == "male"
+    if male and "1boy" not in tags:
+        return ("пол персонажа — мужской, а во внешности нет тега 1boy"
+                + (" (стоит 1girl)" if "1girl" in tags else "")
+                + ": рисование пойдёт по женской ветке")
+    if not male and "1boy" in tags:
+        return ("пол персонажа — женский, а во внешности стоит 1boy: "
+                "рисование пойдёт по мужской ветке")
+    return ""
 
 
 SFW_EXPOSURE_NEGATIVE = ("pantyshot", "upskirt", "panties", "underwear",
@@ -214,31 +242,74 @@ def explicit_additions(request, tags, remove, open_regions) -> list[str]:
     from drawing import exposure as _ex
     from services.nsfw_anatomy import positive_tags as _anat_pos
     remove = list(remove or ())
-    tag_set = {t.strip().lower() for t in tags}
-    bare = set() if _ex.rear_view(tags) else _ex.bare_zones(tags, remove)
+    male = _subject_male(request)
+    bare = set() if _ex.rear_view(tags) else _ex.bare_zones(tags, remove, male)
     add: list[str] = list(_anat_pos(request.anatomy, bare=bare))
-    if not tag_set & {"nude", "completely nude"} and request.underwear_layer:
-        from services.self_styling import (UNDERWEAR_BASE_TAG, underwear_item_zone,
-                                           underwear_zone_of)
-        zones_ = _ex.underwear_zones(tags, remove)
-        own = {underwear_item_zone(t) for t in tags} - {None}
-        items: list[str] = []
-        if zones_:
-            both = zones_ == {"top", "bottom"}
-            slot = [t for t in request.styling_underwear
-                    if (both or underwear_zone_of(t) in zones_)
-                    and underwear_zone_of(t) not in own]
-            items.extend(slot)
-            covered = own | {underwear_zone_of(t) for t in slot}
-            for zone, default in (("top", "bra"), ("bottom", "panties")):
-                if zone in zones_ and not covered & {zone, "set"}:
-                    items.append(default)
-        if items or own:
-            add.append(UNDERWEAR_BASE_TAG)
-            add.extend(items)
+    items, _replaced, any_underwear = underwear_plan(request, tags, remove)
+    if any_underwear:
+        from services.self_styling import underwear_base_tag
+        add.append(underwear_base_tag(male))
+        add.extend(t for t in items if t not in add)
     add.extend(request.styling_intimate)
     kept, _ = _ex.drop_hidden_marks(", ".join(t for t in add if t), open_regions)
     return [t.strip() for t in kept.split(",") if t.strip()]
+
+
+_UW_STATE_RX = re.compile(r"(?:wet|stained|torn|untied|open|adjusting) ")
+
+
+def underwear_plan(request, tags, remove) -> tuple[list[str], list[str], bool]:
+    from drawing import exposure as _ex
+    tag_set = {t.strip().lower() for t in tags}
+    if tag_set & {"nude", "completely nude"} or not request.underwear_layer:
+        return [], [], False
+    if _subject_male(request):
+        return _underwear_plan_male(request, tags, remove)
+    from services.self_styling import (UNDERWEAR_BASE_TAG, _uw_family, style_core,
+                                       underwear_item_zone, underwear_zone_of)
+    zones_ = _ex.underwear_zones(tags, remove or ())
+    named = {t: z for t in tags if (z := underwear_item_zone(t))}
+    state = {t for t in named if _UW_STATE_RX.match(t.strip().lower())}
+    plain = {t for t in named if t not in state
+             and _uw_family(style_core(t.strip().lower())) in ("bra", "panties")}
+    other = {z for t, z in named.items()
+             if t not in plain and t not in state}
+    items: list[str] = []
+    replaced: list[str] = []
+    if zones_:
+        both = zones_ == {"top", "bottom"}
+        slot = [t for t in request.styling_underwear
+                if (both or underwear_zone_of(t) in zones_)
+                and underwear_zone_of(t) not in other]
+        slot_zones = {underwear_zone_of(t) for t in slot}
+        wears = {underwear_zone_of(t) for t in slot
+                 if style_core(t.strip().lower()) not in ("garter belt", "garter straps")}
+        replaced = [t for t in tags if t in plain
+                    and (named[t] in wears or "set" in wears)]
+        if slot:
+            replaced += [t for t in tags
+                         if (low := t.strip().lower()) != UNDERWEAR_BASE_TAG
+                         and style_core(low) == UNDERWEAR_BASE_TAG]
+        items.extend(slot)
+        covered = (other | slot_zones | {named[t] for t in state}
+                   | {named[t] for t in plain if t not in replaced})
+        for zone, default in (("top", "bra"), ("bottom", "panties")):
+            if zone in zones_ and not covered & {zone, "set"}:
+                items.append(default)
+    return items, replaced, bool(items or named)
+
+
+def _underwear_plan_male(request, tags, remove) -> tuple[list[str], list[str], bool]:
+    from drawing import exposure as _ex
+    from services.self_styling import _uw_family, style_core, underwear_item_zone
+    named = [t for t in tags if underwear_item_zone(t)
+             and _uw_family(style_core(t.strip().lower())) == "male"]
+    if "bottom" not in _ex.underwear_zones(tags, remove or (), male=True) and not named:
+        return [], [], False
+    slot = [t for t in request.styling_underwear if t]
+    state = {t for t in named if _UW_STATE_RX.match(t.strip().lower())}
+    replaced = [t for t in named if t not in state] if slot else []
+    return slot, replaced, True
 
 
 class DrawingPipeline:
@@ -420,37 +491,72 @@ class DrawingPipeline:
             critic_verdicts=verdicts,
         )
 
+    def _freeform_given(self, request: PipelineRequest) -> tuple[list[str], list[str]]:
+        from drawing.assets import (apply_hair_down, apply_outfit_hairstyle,
+                                    apply_self_styling)
+        from drawing.color_template import apply as _apply_colors
+        from drawing.tag_rounds import detect_hair_down
+        rid = self.adapter.renderer_id
+        outfit_id = request.current_portrait_outfit_id or ""
+        colors = (request.base_appearance.favorite_colors
+                  if request.base_appearance is not None else ())
+        outfit = self.catalog.outfits.get(outfit_id) if outfit_id else None
+        _hair_down = detect_hair_down(request.user_intent)
+        appearance_tags: list[str] = []
+        if request.base_appearance is not None:
+            bp = apply_outfit_hairstyle(
+                request.base_appearance.positive_for(rid) or "",
+                request.base_appearance, outfit, rid)
+            if _hair_down:
+                bp = apply_hair_down(bp, request.base_appearance, outfit)
+            bp = apply_self_styling(
+                bp, request.base_appearance, outfit, rid,
+                request.styling_hairstyle, request.styling_extra,
+                hair_down=_hair_down)
+            appearance_tags = [t.strip() for t in bp.split(",") if t.strip()]
+            appearance_tags += [t for t in request.base_appearance.hard_tags if t]
+        outfit_tags: list[str] = []
+        if outfit is not None and rid in outfit.renderer_prompts:
+            pos = _apply_colors(outfit.renderer_prompts[rid].positive or "", colors)
+            outfit_tags = [t.strip() for t in pos.split(",") if t.strip()]
+        return appearance_tags, outfit_tags
+
+    def compose_guide(self, request: PipelineRequest) -> str:
+        from drawing.tag_rounds import compose_guide
+        appearance_tags, outfit_tags = self._freeform_given(request)
+        return compose_guide(
+            max_rating=request.max_rating,
+            appearance_tags=appearance_tags, outfit_tags=outfit_tags,
+            exclude_domains=request.style_exclude,
+            reference_tags=request.reference_tags,
+            underlayer_tags=(tuple(request.styling_underwear)
+                             + tuple(request.styling_intimate)),
+            recent_frames=request.recent_frames,
+            allow_contact=request.allow_contact,
+            prev_frame=request.snapshot_carry,
+        )
+
     def select_freeform(self, request: PipelineRequest, *, llm_chat,
-                        compose: bool = False) -> dict:
-        if compose:
+                        compose: bool = False, direct: dict | None = None) -> dict:
+        if direct:
+            from drawing.tag_resolver import get_resolver
+            from drawing.tag_rounds import compose_from_slots
+            appearance_tags, outfit_tags = self._freeform_given(request)
+            sel = compose_from_slots(
+                direct.get("slots") or {}, direct.get("remove") or (),
+                request.user_intent,
+                max_rating=request.max_rating,
+                appearance_tags=appearance_tags, outfit_tags=outfit_tags,
+                framing_override=request.framing_hint,
+                exclude_domains=request.style_exclude,
+                resolver=get_resolver(),
+                carry=(request.snapshot_carry if request.max_rating != "sfw" else None),
+                allow_contact=request.allow_contact,
+                out_of_frame=direct.get("out_of_frame") or (),
+            )
+        elif compose:
             from drawing.tag_rounds import compose_tags
-            from drawing.color_template import apply as _apply_colors
-            rid = self.adapter.renderer_id
-            outfit_id = request.current_portrait_outfit_id or ""
-            colors = (request.base_appearance.favorite_colors
-                      if request.base_appearance is not None else ())
-            from drawing.assets import (apply_hair_down, apply_outfit_hairstyle,
-                                        apply_self_styling)
-            from drawing.tag_rounds import detect_hair_down
-            outfit = self.catalog.outfits.get(outfit_id) if outfit_id else None
-            _hair_down = detect_hair_down(request.user_intent)
-            appearance_tags: list[str] = []
-            if request.base_appearance is not None:
-                bp = apply_outfit_hairstyle(
-                    request.base_appearance.positive_for(rid) or "",
-                    request.base_appearance, outfit, rid)
-                if _hair_down:
-                    bp = apply_hair_down(bp, request.base_appearance, outfit)
-                bp = apply_self_styling(
-                    bp, request.base_appearance, outfit, rid,
-                    request.styling_hairstyle, request.styling_extra,
-                    hair_down=_hair_down)
-                appearance_tags = [t.strip() for t in bp.split(",") if t.strip()]
-                appearance_tags += [t for t in request.base_appearance.hard_tags if t]
-            outfit_tags: list[str] = []
-            if outfit is not None and rid in outfit.renderer_prompts:
-                pos = _apply_colors(outfit.renderer_prompts[rid].positive or "", colors)
-                outfit_tags = [t.strip() for t in pos.split(",") if t.strip()]
+            appearance_tags, outfit_tags = self._freeform_given(request)
             from drawing.tag_resolver import get_resolver
             sel = compose_tags(
                 request.user_intent, llm_chat,
@@ -467,6 +573,8 @@ class DrawingPipeline:
                 carry=(request.snapshot_carry if request.max_rating != "sfw" else None),
                 recent_frames=request.recent_frames,
                 allow_contact=request.allow_contact,
+                character_brief=request.character_brief,
+                dialogue=request.dialogue,
             )
         else:
             from drawing.tag_rounds import select_tags
@@ -479,6 +587,10 @@ class DrawingPipeline:
                 mood_hint=request.mood_hint,
                 reference_tags=request.reference_tags,
             )
+            if _subject_male(request):
+                from drawing.tag_rounds import gendered_garments
+                sel["tags"] = gendered_garments(
+                    list(sel.get("tags") or ()), ("1boy",))
         sel["outfit_id"] = request.current_portrait_outfit_id or ""
         from drawing.tag_rounds import detect_hair_down
         sel["hair_down"] = detect_hair_down(request.user_intent)
@@ -525,6 +637,15 @@ class DrawingPipeline:
             outfit_positive = ", ".join(
                 t for t in outfit_positive.split(",") if _z._norm(t) not in _rem)
 
+        from drawing import zones as _zc
+        _direct = selection.get("mode") == "direct"
+        _crop = ({_zc._norm(c) for c in (selection.get("out_of_frame") or ())}
+                 if _direct else set())
+        if _crop and outfit_positive:
+            outfit_positive = ", ".join(
+                t.strip() for t in outfit_positive.split(",")
+                if t.strip() and _zc._norm(t) not in _crop)
+
         from drawing.tag_rounds import OUTFIT_REPLACING
         outfit_dropped = bool(set(tags) & OUTFIT_REPLACING)
         if outfit_dropped:
@@ -532,7 +653,7 @@ class DrawingPipeline:
 
         from drawing import exposure as _ex
         _open = _ex.frame_open(outfit_positive, tags, selection.get("remove") or (),
-                               outfit_gone=outfit_dropped)
+                               outfit_gone=outfit_dropped, male=_subject_male(request))
 
         base_positive = ""
         _anatomy_explicit = False
@@ -549,13 +670,27 @@ class DrawingPipeline:
                 bp, request.base_appearance, _eff_outfit, rid,
                 request.styling_hairstyle, request.styling_extra,
                 hair_down=bool(selection.get("hair_down")))
+            if _crop:
+                bp = ", ".join(t.strip() for t in bp.split(",")
+                               if t.strip() and _zc._norm(t) not in _crop)
             if request.max_rating != "sfw":
                 from drawing.tag_rounds import is_explicit_selection
                 if is_explicit_selection(tags, selection.get("remove") or ()):
                     _anatomy_explicit = True
-                    _tag_set = {t.strip().lower() for t in tags}
                     add = explicit_additions(
                         request, tags, selection.get("remove") or (), _open)
+                    _swapped = underwear_plan(
+                        request, tags, selection.get("remove") or ())[1]
+                    if _swapped:
+                        print(f"[draw] бельё из стайлинга вместо названного в кадре: {_swapped}")
+                        tags = [t for t in tags if t not in _swapped]
+                    _tag_set = {t.strip().lower() for t in tags}
+                    if add and _direct and framing_level:
+                        _csv = ", ".join(add)
+                        _floor = selection.get("headless_floor")
+                        _csv = (_zc.crop_band(_csv, framing_level, _floor) if _floor
+                                else _zc.filter_fragment(_csv, framing_level)[0])
+                        add = [t.strip() for t in _csv.split(",") if t.strip()]
                     have = {t.strip().lower() for t in bp.split(",") if t.strip()}
                     add = [t for t in add
                            if t and t.lower() not in have
@@ -579,7 +714,7 @@ class DrawingPipeline:
             if _pose in tags:
                 base_negative_tags += [t for t in _opposite if t not in tags]
 
-        if selection.get("headless"):
+        if selection.get("headless") and not _direct:
             from drawing import zones as _zh
             _floor = selection.get("headless_floor")
             _keep = ("skin", "nail", "1girl", "1boy", "solo") + (
@@ -620,7 +755,7 @@ class DrawingPipeline:
                 outfit_positive=outfit_positive,
                 outfit_negative=outfit_negative,
                 tags=tags,
-                framing_level=framing_level,
+                framing_level=None if _direct else framing_level,
                 style_tags=request.style_tags,
                 quality_tags=request.quality_tags,
                 safety_positive=request.safety_positive,

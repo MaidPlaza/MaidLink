@@ -83,8 +83,8 @@ def render_speech_signature(style) -> list[str]:
         lines.append("Твоя манера письма — печати " + ", ".join(f"«{s}»" for s in seals)
                      + " на конце слова или реплики.")
     if pets:
-        lines.append("Своё обращение к собеседнику — " + ", ".join(f"«{p}»" for p in pets)
-                     + ": это не словечко, а кто он для тебя.")
+        lines.append("Своё обращение к ⟪собеседнику⟫ — " + ", ".join(f"«{p}»" for p in pets)
+                     + ": это не словечко, а кто ⟪он⟫ для тебя.")
     return lines
 
 
@@ -139,13 +139,13 @@ def render_profanity_line(style, honorific: str = "", tier: str | None = None) -
     kind = str(prof.get("kind") or ("mat" if level == "strong" else "crude"))
     target = str(prof.get("target") or "world")
     note = str(prof.get("note") or "").strip()
-    hon = (honorific or getattr(style, "honorific", "") or "собеседник").strip()
+    hon = (honorific or getattr(style, "honorific", "") or "⟪собеседник⟫").strip()
     head = _STRONG_HEAD if level == "strong" else _KIND_HEADS.get(("mild", kind), _KIND_HEADS[("mild", "crude")])
     if target == "banter":
-        aim = (" Ругань — приправа, не унижение: дружеская подначка собеседнику — можно, "
-               "если он сам напросился, унижение — никогда;")
+        aim = (" Ругань — приправа, не унижение: дружеская подначка ⟪собеседнику⟫ — можно, "
+               "если ⟪он⟫ ⟪сам⟫ ⟪напросился⟫, унижение — никогда;")
     else:
-        aim = (" Ругань — приправа, не унижение: собеседника не задеваешь вовсе — крепкое "
+        aim = (" Ругань — приправа, не унижение: ⟪собеседника|собеседницу⟫ не задеваешь вовсе — крепкое "
                "летит в обстоятельства, технику, себя и третьих лиц;")
     tail = (aim + " а по национальности, вере, полу, ориентации или болезни — никого и "
             f"никогда. Если {hon} попросит не ругаться — держишься, пусть и ворча.")

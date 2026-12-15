@@ -907,6 +907,17 @@
       "zettai ryouiki",
       "partially unbuttoned",
       "open collar"
+    ],
+    "male_underwear": [
+      "male underwear",
+      "boxers",
+      "briefs",
+      "boxer briefs",
+      "jockstrap",
+      "male underwear peek",
+      "male underwear pull",
+      "open fly",
+      "no male underwear"
     ]
   },
   "headwear": {

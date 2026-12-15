@@ -103,10 +103,10 @@ async def _tick(
             import api.server as _srv
             from persona.gender import g as gpick, gender_of
             description = record.details.get("description") or record.title
-            not_done = (f" Это его дело: ты только напоминаешь — не пиши, будто "
+            not_done = (f" Это ⟪его⟫ дело: ты только напоминаешь — не пиши, будто "
                         f"оно уже сделано или ты "
                         f"{gpick(gender_of(character), 'сделала', 'сделал')} "
-                        f"что-то сама.")
+                        f"что-то {gpick(gender_of(character), 'сама', 'сам')}.")
             if kind == "recurring":
                 from services.recurring_schedule import (describe_schedule,
                                                          is_overdue,
@@ -135,8 +135,8 @@ async def _tick(
                     card["event_at_iso"] = record.details["event_at_iso"]
                 trig = (f"(Служебное: только что сработало напоминание, которое "
                         f"ты {gpick(gender_of(character), 'ставила', 'ставил')} "
-                        f"Господину, — «{description}». Панельку он уже видит. "
-                        f"Напомни ему об этом в текущем разговоре коротко и "
+                        f"⟪Господину⟫, — «{description}». Панельку ⟪он⟫ уже видит. "
+                        f"Напомни ⟪ему⟫ об этом в текущем разговоре коротко и "
                         f"естественно, в своём тоне — не «системным "
                         f"уведомлением».{not_done})")
                 ev = {"kind": kind, "trigger": trig, "card": card}

@@ -5,6 +5,13 @@ from dataclasses import dataclass
 CODA = ("Это твоё состояние прямо сейчас — отыгрывай его в своей манере, "
         "вслух не объявляй и не объясняй.")
 
+OUTLASTS = ("Это состояние переживает то, что его подняло. ⟪Он⟫ ⟪поблагодарил⟫, "
+            "⟪сменил⟫ тему, ⟪заговорил⟫ о делах, прощается — оно всё ещё с тобой и "
+            "заметно в каждом ответе хотя бы одной чертой, в деловом тоже. "
+            "Успокоиться и вернуться к обычному до конца разговора — значит "
+            "выйти из состояния, а выйти из него можно только так, как сказано "
+            "в самом тексте.")
+
 MOOD_FLOORS = ("positive",)
 
 
@@ -60,8 +67,12 @@ def parse(raw, *, id: str, source: str = "") -> "Aftereffect | None":
                        mood_floor=floor, source=str(source or ""))
 
 
-def render(ae: Aftereffect) -> str:
-    return f"{ae.text}\n{CODA}" if ae.text else ""
+def render(ae: Aftereffect, *, outlasts: bool = False) -> str:
+    if not ae.text:
+        return ""
+    if outlasts and ae.until == "session_end":
+        return f"{ae.text}\n{OUTLASTS}\n{CODA}"
+    return f"{ae.text}\n{CODA}"
 
 
 def allows_mood(floor: str, mood_state: str) -> bool:

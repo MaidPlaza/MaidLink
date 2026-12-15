@@ -214,9 +214,16 @@ def _hf_url(entry: ModelEntry) -> str:
 
 
 def required_models(project_root: Path, choice: str | None = None) -> list[ModelEntry]:
-    key = resolve_wizard_choice(choice)
     common = [m for m in MANIFEST if m.required and not m.group]
+    if _is_cloud(choice):
+        return common
+    key = resolve_wizard_choice(choice)
     return common + group_models(key)
+
+
+def _is_cloud(choice: str | None) -> bool:
+    from config import is_remote_choice
+    return is_remote_choice((choice or "").strip().lower())
 
 
 def group_models(key: str) -> list[ModelEntry]:
@@ -459,7 +466,8 @@ def group_download_status(key: str) -> dict | None:
 
 def setup_status(project_root: Path, choice: str | None = None) -> dict:
     gpu = detect_gpu()
-    key = resolve_wizard_choice(choice)
+    cloud = _is_cloud(choice)
+    key = (choice or "").strip().lower() if cloud else resolve_wizard_choice(choice)
     req = required_models(project_root, key)
     quant = next((m.quant for m in req if m.role == "llm"), "")
     models = [{
@@ -476,7 +484,7 @@ def setup_status(project_root: Path, choice: str | None = None) -> dict:
         "gpu": gpu,
         "recommended_quant": quant,
         "choice": key,
-        "presets": wizard_presets(project_root, key),
+        "presets": wizard_presets(project_root, "" if cloud else key),
         "models": models,
         "missing": missing,
         "downloading": is_downloading(),

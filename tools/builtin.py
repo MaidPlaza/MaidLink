@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from tools.change_outfit import CHANGE_OUTFIT_TOOL
-from tools.draw import DRAW_TOOL
+from tools.draw import DRAW_GUIDE_TOOL, DRAW_TOOL
 from tools.list_outfits import LIST_OUTFITS_TOOL
 from tools.end_session import END_SESSION_TOOL
 from tools.entity_tool import handle_upsert_entity
@@ -31,7 +31,7 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
             "name": "search_memory",
             "description": (
                 "Поиск в твоей долговременной памяти: люди, места и организации "
-                "(сущности), события, планы, предпочтения Господина, твои "
+                "(сущности), события, планы, предпочтения ⟪Господина|Госпожи⟫, твои "
                 "дневниковые записи (рефлексии), навыки, незакрытые обещания (петли)."
             ),
             "parameters": {
@@ -184,11 +184,11 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
             "         дата ('20 апреля', '2026-04-20'),\n"
             "         можно уточнить время суток: 'завтра утром', 'вечером'.\n"
             "  city — город для РАЗОВОГО запроса (не сохраняется в профиль).\n"
-            "         Передавай когда Господин сам назвал город в реплике.\n"
+            "         Передавай когда ⟪Господин⟫ ⟪сам⟫ ⟪назвал⟫ город в реплике.\n"
             "         Если пусто — берётся город из профиля.\n\n"
             "Логика:\n"
-            "  - Город известен из профиля и Господин не уточнял → вызывай без city.\n"
-            "  - Господин назвал город в реплике → передай его в city.\n"
+            "  - Город известен из профиля и ⟪Господин⟫ не ⟪уточнял⟫ → вызывай без city.\n"
+            "  - ⟪Господин⟫ ⟪назвал⟫ город в реплике → передай его в city.\n"
             "  - Профиля нет и город не назван → инструмент сам предложит\n"
             "    вызвать set_location. Не выдумывай город.\n\n"
             "Примеры аргументов:\n"
@@ -207,7 +207,7 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
         ],
         schema={
             "name": "set_location",
-            "description": "Сохранить домашний город Господина в профиль.",
+            "description": "Сохранить домашний город ⟪Господина|Госпожи⟫ в профиль.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -222,13 +222,13 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
         handler=handle_set_location,
         summary="set_location(city) — запомнить домашний город",
         help=(
-            "set_location(city) — запомнить домашний город Господина\n\n"
-            "Вызывай когда Господин:\n"
-            "  - говорит где он живёт («я из Москвы», «переехал в Питер»)\n"
-            "  - сам просит запомнить\n"
+            "set_location(city) — запомнить домашний город ⟪Господина|Госпожи⟫\n\n"
+            "Вызывай когда ⟪Господин⟫:\n"
+            "  - говорит где ⟪он⟫ живёт («я из Москвы», «⟪переехал⟫ в Питер»)\n"
+            "  - ⟪сам⟫ просит запомнить\n"
             "  - инструмент get_weather сообщил что город неизвестен,\n"
-            "    и Господин только что его назвал\n\n"
-            "Перезаписывает предыдущее значение — подтверждать у Господина\n"
+            "    и ⟪Господин⟫ только что его ⟪назвал⟫\n\n"
+            "Перезаписывает предыдущее значение — подтверждать у ⟪Господина|Госпожи⟫\n"
             "не нужно, просто сохраняй.\n\n"
             "Пример аргументов: city=\"Санкт-Петербург\""
         ),
@@ -266,7 +266,7 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
                     "entity_type": {"type": "string", "description": "'персона' / 'место' / 'организация'"},
                     "name": {"type": "string", "description": "основное имя"},
                     "aliases": {"type": "string", "description": "варианты имени через запятую (опц)"},
-                    "relation_to_user": {"type": "string", "description": "кем приходится Господину — для персоны (опц)"},
+                    "relation_to_user": {"type": "string", "description": "кем приходится ⟪Господину⟫ — для персоны (опц)"},
                     "occupation": {"type": "string", "description": "род занятий (опц)"},
                     "city": {"type": "string", "description": "город (опц)"},
                     "country": {"type": "string", "description": "страна (опц)"},
@@ -287,7 +287,7 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
         help=(
             "upsert_entity(entity_type, name, …) — создать или обновить карточку сущности\n\n"
             "Зачем: чтобы у каждого упомянутого человека, места или организации была одна "
-            "карточка с атрибутами (отношение к Господину, профессия, город, заметки). "
+            "карточка с атрибутами (отношение к ⟪Господину⟫, профессия, город, заметки). "
             "Тогда события и предпочтения могут ссылаться на карточку через поле `links`, "
             "и search_memory при запросе по имени будет возвращать карточку + связанные события.\n\n"
             "Обязательные параметры:\n"
@@ -310,7 +310,7 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
             "  • Пропускай неизвестное. Не пиши 'не указано', 'нет данных', '—' — просто не передавай поле.\n"
             "  • notes = короткие УСТОЙЧИВЫЕ факты через запятую, каждый — одна мысль.\n"
             "    ✓ 'любит кофе, ходит в зал по вторникам, аллергия на орехи'\n"
-            "    ✗ 'Друг Хозяина. Встреча запланирована на завтра в 22:00.'\n"
+            "    ✗ 'Друг ⟪Хозяина|Хозяйки⟫. Встреча запланирована на завтра в 22:00.'\n"
             "      (два факта в одном элементе + эпизод про встречу — это отдельная запись)\n"
             "  • aliases = варианты ИМЕНИ: прозвища, уменьшительные, фамилии.\n"
             "    ✓ 'Витя, Витек, Виктор Петров'\n"
@@ -325,13 +325,14 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
             "  • Эпизод с датой/временем (встреча, звонок, поездка) → `plan_event` ИЛИ\n"
             "    запись `событие` с `links`. НЕ пихай эпизоды в notes — они устареют.\n\n"
             "Пример аргументов:\n"
-            "  entity_type=\"персона\", name=\"Виктор\", relation_to_user=\"друг Господина\",\n"
+            "  entity_type=\"персона\", name=\"Виктор\", relation_to_user=\"друг ⟪Господина|Госпожи⟫\",\n"
             "  occupation=\"программист в Яндексе\", aliases=\"Витя\", traits=\"весёлый\",\n"
             "  notes=\"любит кофе\""
         ),
     ))
 
     registry.register(DRAW_TOOL)
+    registry.register(DRAW_GUIDE_TOOL)
     registry.register(CHANGE_OUTFIT_TOOL)
     registry.register(LIST_OUTFITS_TOOL)
 
@@ -352,12 +353,17 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
     registry.register(DELETE_NOTE_TOOL)
     registry.register(LIST_NOTES_TOOL)
 
-    from tools.web_tools import (OPEN_ANIME_ART_TOOL, OPEN_URL_TOOL,
-                                 PLAY_VIDEO_TOOL, SEARCH_ANIME_ART_TOOL,
+    from tools.web_tools import (API_REQUEST_TOOL, OPEN_ANIME_ART_TOOL,
+                                 OPEN_URL_TOOL, PLAY_VIDEO_TOOL,
+                                 SEARCH_ANIME_ART_TOOL, READ_URL_TOOL,
                                  SEARCH_IMAGES_TOOL, SET_IMAGE_SOURCE_TOOL,
-                                 SHOW_IMAGE_TOOL, WEB_SEARCH_TOOL)
+                                 SHOW_IMAGE_TOOL, VIEW_IMAGE_TOOL,
+                                 WEB_SEARCH_TOOL)
     registry.register(WEB_SEARCH_TOOL)
     registry.register(OPEN_URL_TOOL)
+    registry.register(READ_URL_TOOL)
+    registry.register(API_REQUEST_TOOL)
+    registry.register(VIEW_IMAGE_TOOL)
     registry.register(PLAY_VIDEO_TOOL)
     registry.register(SEARCH_IMAGES_TOOL)
     registry.register(SEARCH_ANIME_ART_TOOL)
@@ -371,6 +377,12 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
     from tools.document_tool import SEARCH_DOCUMENT_TOOL
     registry.register(SEARCH_DOCUMENT_TOOL)
 
+    from tools.room_tools import ROOM_TOOLS
+    registry.register_many(list(ROOM_TOOLS))
+
+    from tools.wake import WAKE_ME_TOOL
+    registry.register(WAKE_ME_TOOL)
+
     from services import assistant_brief as _ab
     from tools.assistant_brief_tool import (CONFIGURE_BRIEF_SCHEMA,
                                             handle_configure_brief)
@@ -383,16 +395,16 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
           handler=handle_configure_brief,
           summary=("configure_brief(enabled, weather, plans, reminders, promises) — "
                    "включить/выключить/настроить утреннюю сводку дня (ТОЛЬКО по "
-                   "явной просьбе/согласию Господина)"),
+                   "явной просьбе/согласию ⟪Господина|Госпожи⟫)"),
           help=(
-              "configure_brief — подписка Господина на утреннюю сводку дня\n\n"
-              "Вызывай ТОЛЬКО когда он ЯВНО согласился («да, давай»), попросил "
+              "configure_brief — подписка ⟪Господина|Госпожи⟫ на утреннюю сводку дня\n\n"
+              "Вызывай ТОЛЬКО когда ⟪он⟫ ЯВНО ⟪согласился⟫ («да, давай»), ⟪попросил⟫ "
               "выключить или поменять состав.\n"
               "Параметры (все опциональны, меняются только переданные):\n"
               "  enabled  — true включить / false выключить\n"
               "  weather / plans / reminders / promises — состав сводки\n\n"
               "Примеры аргументов:\n"
-              "  enabled=true — согласился на сводку\n"
+              "  enabled=true — ⟪согласился⟫ на сводку\n"
               "  weather=false — «погода мне не интересна»\n"
               "  enabled=false — «не присылай больше сводку»"
           ),

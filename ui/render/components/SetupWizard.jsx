@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { api } from '@/lib/api'
+import { hydrateBackendSettings } from '@/lib/settings'
 import maidLinkLogo from '../../assets/logo/MaidLink.svg'
 import loadingBars from '../../assets/logo/LoadingBars.svg'
 import termsText from 'virtual:terms'
+import { useCloudForm } from './cloud/useCloudForm'
+import SetupCloudForm from './cloud/SetupCloudForm'
 
 function fmtGB(bytes) {
   return (bytes / 1024 / 1024 / 1024).toFixed(1)
@@ -54,6 +57,11 @@ function ProgressRow({ label, right, pct, error }) {
   )
 }
 
+function cloudReady(cloud) {
+  if (!cloud?.active) return true
+  return cloud.key_ok ?? cloud.key_present
+}
+
 const EXIT_MS = 300
 
 export default function SetupWizard({ onDone }) {
@@ -66,7 +74,14 @@ export default function SetupWizard({ onDone }) {
   const [showTerms, setShowTerms] = useState(false)
   const [accepting, setAccepting] = useState(false)
   const [preset, setPreset] = useState(null)
+  const [userGender, setUserGender] = useState('')
   const [exiting, setExiting] = useState(false)
+  const [mode, setMode] = useState(null)
+  const [connecting, setConnecting] = useState(false)
+  const cloudForm = useCloudForm(status?.cloud, {
+    active: mode === 'cloud' || (!!status && !status.needs_setup
+      && status.agreement_ok !== false && !cloudReady(status.cloud)),
+  })
   const [sliding, setSliding] = useState(false)
   const startedRef = useRef(false)
   const agplRef = useRef(false)
@@ -87,9 +102,11 @@ export default function SetupWizard({ onDone }) {
         if (!alive) return
         setStatus(s)
         setPreset((prev) => pickDefault(s, prev))
+        setMode((prev) => prev || (s.cloud?.active ? 'cloud' : 'local'))
+        setUserGender((prev) => prev || s.user_gender || '')
         let igStatus = null
         try { igStatus = await api.imagegenStatus(); setIg(igStatus) } catch {}
-        if (!s.needs_setup && s.agreement_ok !== false) {
+        if (!s.needs_setup && s.agreement_ok !== false && cloudReady(s.cloud)) {
           setExiting(true)
           setTimeout(() => onDone?.(), EXIT_MS)
           return
@@ -109,14 +126,23 @@ export default function SetupWizard({ onDone }) {
     return () => { alive = false }
   }, [onDone])
 
-  function startAll() {
-    if (startedRef.current) return
+  async function startAll() {
+    if (startedRef.current || connecting) return
+    if (wantCloud) {
+      setConnecting(true)
+      const r = await cloudForm.submit()
+      setConnecting(false)
+      if (!r) return
+      api.setupStatus().then(setStatus).catch(() => {})
+    }
     startedRef.current = true
     agplRef.current = agplOk
     setPhase('install')
     setSliding(true)
     api.setupAgreement().catch(() => {})
-    api.setupStart(preset || undefined).catch(() => {})
+    api.setupStart(wantCloud ? undefined : (preset || undefined), userGender)
+      .then(() => hydrateBackendSettings(1, 0))
+      .catch(() => {})
     if (agplOk) api.imagegenInstall(true).catch(() => {})
     else api.imagegenInstallNonAgpl().catch(() => {})
   }
@@ -133,6 +159,29 @@ export default function SetupWizard({ onDone }) {
       setAccepting(false)
     }
   }
+
+  const wantCloud = mode === 'cloud'
+  const connectOnly = !!status && !status.needs_setup && status.agreement_ok !== false
+    && !cloudReady(status.cloud)
+  async function connectAndEnter() {
+    if (connecting) return
+    setConnecting(true)
+    const r = await cloudForm.submit()
+    setConnecting(false)
+    if (!r) return
+    setExiting(true)
+    setTimeout(() => onDone?.(), EXIT_MS)
+  }
+
+  const cloudFormOk = cloudForm.canSubmit || connecting
+  const gateText = termsOnly
+    ? (adultOk ? '' : 'Для продолжения подтвердите возраст и примите соглашение.')
+    : !userGender ? 'Для продолжения выберите, как к вам обращаться.'
+    : wantCloud
+      ? (!cloudFormOk ? 'Для продолжения укажите адрес, ключ и модель.'
+        : adultOk ? '' : 'Для продолжения подтвердите возраст и примите соглашение.')
+      : (adultOk && gemmaOk ? ''
+        : 'Для продолжения подтвердите возраст и примите условия лицензии модели.')
 
   const presets = status?.presets || []
   const chosen = presets.find((p) => p.key === preset) || null
@@ -156,7 +205,7 @@ export default function SetupWizard({ onDone }) {
     : anyVerifying ? 'Проверка файлов'
     : anyExtracting ? 'Распаковка'
     : llmPct >= 100 ? 'Почти готово'
-    : status?.downloading ? 'Загрузка модели'
+    : status?.downloading ? (wantCloud ? 'Загрузка компонентов' : 'Загрузка модели')
     : 'Подготовка'
 
   const igProgByKey = {}
@@ -207,9 +256,13 @@ export default function SetupWizard({ onDone }) {
                  width={383} height={95} draggable={false} />
             <p className="setup-wizard-subtitle">
               {status
-                ? (status.gpu?.has_gpu
-                    ? `${status.gpu.name} · ${status.gpu.vram_gb} ГБ · квант ${status.recommended_quant}`
-                    : 'GPU не найдена — без неё модель будет работать медленно')
+                ? (wantCloud || connectOnly
+                    ? (status.cloud?.active
+                        ? `Облачная модель · ${status.cloud.model || status.cloud.provider || ''}`
+                        : 'Облачная модель — ответы пишет сервер провайдера')
+                    : status.gpu?.has_gpu
+                      ? `${status.gpu.name} · ${status.gpu.vram_gb} ГБ · квант ${status.recommended_quant}`
+                      : 'GPU не найдена — без неё модель будет работать медленно')
                 : 'Проверяю систему…'}
             </p>
           </div>
@@ -218,6 +271,21 @@ export default function SetupWizard({ onDone }) {
             {(phase === 'consent' || sliding) && (
               <div className={`setup-wizard-pane${sliding ? ' setup-wizard-pane--out' : ''}`}
                    inert={sliding}>
+                {connectOnly ? (
+                <div className="setup-wizard-body">
+                  <SectionTitle>Облачная модель</SectionTitle>
+                  <p className="setup-wizard-text">
+                    Облачная модель выбрана, но подключение не готово: нужен ключ
+                    провайдера. Проверьте поля и подключите её заново. Вернуться к
+                    модели на этом компьютере можно позже: Настройки → Модель.
+                  </p>
+                  <SetupCloudForm f={cloudForm} disabled={connecting} />
+                  <button className="setup-wizard-button" onClick={connectAndEnter}
+                          disabled={!cloudForm.canSubmit || connecting}>
+                    {connecting ? 'Проверяю ключ…' : 'Подключить'}
+                  </button>
+                </div>
+                ) : (
                 <div className="setup-wizard-body">
                   {termsOnly && (
                     <>
@@ -228,6 +296,31 @@ export default function SetupWizard({ onDone }) {
                       </p>
                     </>
                   )}
+                  {!termsOnly && (
+                    <>
+                      <SectionTitle>Обращение</SectionTitle>
+                      <p className="setup-wizard-text">
+                        Как персонажам к вам обращаться? От выбора зависит, в
+                        каком роде они говорят о вас. Обязательно — позже его
+                        можно сменить для новых персонажей: Настройки →
+                        Обращение ко мне.
+                      </p>
+                      <div className="setup-wizard-choices">
+                        <label className="setup-wizard-choice">
+                          <input type="radio" name="setup-user-gender" value="male"
+                                 checked={userGender === 'male'}
+                                 onChange={() => setUserGender('male')} />
+                          <span>Как к мужчине</span>
+                        </label>
+                        <label className="setup-wizard-choice">
+                          <input type="radio" name="setup-user-gender" value="female"
+                                 checked={userGender === 'female'}
+                                 onChange={() => setUserGender('female')} />
+                          <span>Как к женщине</span>
+                        </label>
+                      </div>
+                    </>
+                  )}
                   {!termsOnly && presets.length > 0 && (
                     <>
                       <SectionTitle>Модель</SectionTitle>
@@ -235,11 +328,11 @@ export default function SetupWizard({ onDone }) {
                         {presets.map((p) => (
                           <label
                             key={p.key}
-                            className={`setup-wizard-model${preset === p.key ? ' is-selected' : ''}`}
+                            className={`setup-wizard-model${!wantCloud && preset === p.key ? ' is-selected' : ''}`}
                           >
                             <input type="radio" name="setup-preset" value={p.key}
-                                   checked={preset === p.key}
-                                   onChange={() => setPreset(p.key)} />
+                                   checked={!wantCloud && preset === p.key}
+                                   onChange={() => { setPreset(p.key); setMode('local') }} />
                             <span>
                               <div className="setup-wizard-model-label">
                                 {p.label}
@@ -249,12 +342,37 @@ export default function SetupWizard({ onDone }) {
                             </span>
                           </label>
                         ))}
+                        {Array.isArray(status?.cloud?.endpoints) && (
+                          <label className={`setup-wizard-model${wantCloud ? ' is-selected' : ''}`}>
+                            <input type="radio" name="setup-preset" value="cloud"
+                                   checked={wantCloud} onChange={() => setMode('cloud')} />
+                            <span>
+                              <div className="setup-wizard-model-label">
+                                Облачная модель
+                                <span className="setup-wizard-model-size">без загрузки модели</span>
+                              </div>
+                              <div className="setup-wizard-model-hint">
+                                Ответы пишет модель на сервере провайдера: видеокарта для
+                                общения не нужна. Понадобятся адрес и ключ провайдера,
+                                переписка будет уходить ему.
+                              </div>
+                            </span>
+                          </label>
+                        )}
                       </div>
+                      {wantCloud && <SetupCloudForm f={cloudForm} disabled={connecting} />}
                     </>
                   )}
 
                   {!termsOnly && <SectionTitle>Соглашения</SectionTitle>}
-                  {!termsOnly && <p className="setup-wizard-text">
+                  {!termsOnly && wantCloud && <p className="setup-wizard-text">
+                    Будут загружены и установлены: эмбеддер памяти (Apache-2.0),
+                    библиотеки NVIDIA CUDA для видеокарты (~0.4 ГБ) и модуль
+                    рисования — <b>ComfyUI</b> (GPL-3.0), Impact Pack (GPL-3.0),
+                    SAM (Apache-2.0), эмбеддинги (FAIPL-1.0-SD). Сама модель
+                    облачная — её загружать не нужно.
+                  </p>}
+                  {!termsOnly && !wantCloud && <p className="setup-wizard-text">
                     Будут загружены и установлены: модель{' '}
                     <b>{chosen ? chosen.label.replace(/\s*\([^)]*\)\s*$/, '') : 'Gemma 12B'}</b>
                     {chosen ? (chosen.vision ? ' с vision-проектором' : ' (без анализа картинок)') : ' с vision-проектором'}
@@ -278,7 +396,7 @@ export default function SetupWizard({ onDone }) {
                   {showTerms && <div className="setup-wizard-terms">{termsText}</div>}
 
                   {!termsOnly && <>
-                  <label className="setup-wizard-consent">
+                  {!wantCloud && <label className="setup-wizard-consent">
                     <input type="checkbox" checked={gemmaOk}
                            onChange={(e) => setGemmaOk(e.target.checked)} />
                     <span>
@@ -287,7 +405,7 @@ export default function SetupWizard({ onDone }) {
                           className="setup-wizard-link">Apache License 2.0, Google</a>).
                       Обязательно — модель является ядром приложения.
                     </span>
-                  </label>
+                  </label>}
 
                   <label className="setup-wizard-consent">
                     <input type="checkbox" checked={agplOk}
@@ -313,12 +431,15 @@ export default function SetupWizard({ onDone }) {
                     ? <button className="setup-wizard-button" onClick={acceptTerms}
                               disabled={!adultOk || accepting}>Продолжить</button>
                     : <button className="setup-wizard-button" onClick={startAll}
-                              disabled={!gemmaOk || !adultOk}>Начать установку</button>}
-                  <div className={`setup-wizard-gate${adultOk && (termsOnly || gemmaOk) ? ' setup-wizard-gate--hidden' : ''}`}>
-                    {termsOnly ? 'Для продолжения подтвердите возраст и примите соглашение.'
-                      : 'Для продолжения подтвердите возраст и примите условия лицензии модели.'}
+                              disabled={(!wantCloud && !gemmaOk) || !adultOk || connecting
+                                || !userGender
+                                || (wantCloud && !cloudForm.canSubmit)}>
+                        {connecting ? 'Проверяю ключ…' : 'Начать установку'}</button>}
+                  <div className={`setup-wizard-gate${gateText ? '' : ' setup-wizard-gate--hidden'}`}>
+                    {gateText || 'Для продолжения подтвердите возраст и примите соглашение.'}
                   </div>
                 </div>
+                )}
               </div>
             )}
 
@@ -378,13 +499,14 @@ export default function SetupWizard({ onDone }) {
                   {anyLlmError && (
                     <button
                       className="setup-wizard-retry"
-                      onClick={() => api.setupStart().catch(() => {})}
+                      onClick={() => api.setupStart(undefined, userGender).catch(() => {})}
                     >Повторить</button>
                   )}
 
                   <QuoteBox>
                     Модуль рисования ставится в фоне — общение станет доступно, как
-                    только загрузится модель. Чекпойнт (.safetensors) добавите позже:
+                    только {wantCloud ? 'загрузятся компоненты выше' : 'загрузится модель'}.
+                    Чекпойнт (.safetensors) добавите позже:
                     Настройки → Рисование.
                     {agplSkipped && (
                       <> AGPL-компоненты пропущены (без согласия) — рисование
