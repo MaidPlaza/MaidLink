@@ -446,16 +446,21 @@ def appraise(client, character, identity, user_text: str, *, now: float | None =
                                             identity=identity, history=history,
                                             scenario_note=scenario_note,
                                             extra_cues=extra_cues)
+    messages = [{"role": "user", "content": user}]
+    zone, pipe = "", None
+    if callable(getattr(type(client), "_zone_request", None)):
+        from services import addon_zone as _azone
+        zone = _azone.current()
+        pipe, messages, system = client._zone_request(zone, messages, system)
     body = {
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
+        "messages": [{"role": "system", "content": system}, *messages],
         "stream": False,
         "max_tokens": _MAX_TOKENS,
         "temperature": 0.0,
         "chat_template_kwargs": {"enable_thinking": False},
     }
+    if callable(getattr(type(client), "service_body", None)):
+        body = client.service_body(body)
     _begin = getattr(client, "_begin_activity", None)
     _end = getattr(client, "_end_activity", None)
     if _begin:
@@ -463,6 +468,8 @@ def appraise(client, character, identity, user_text: str, *, now: float | None =
     try:
         result = client._post(body, timeout=APPRAISAL_TIMEOUT)
         raw = result["choices"][0]["message"].get("content") or ""
+        if pipe is not None:
+            raw = client._zone_answer(pipe, zone, raw)
         _finish = (result["choices"][0].get("finish_reason") or "")
     except Exception:
         return None

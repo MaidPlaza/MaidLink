@@ -75,10 +75,25 @@ def is_service_note(m: dict) -> bool:
             and content.lstrip().startswith(SERVICE_NOTE_PREFIXES))
 
 
+transcript_user_hook = None
+
+
+def _user_hook(char_name: str):
+    cb = transcript_user_hook
+    if cb is None:
+        return None
+    try:
+        return cb(char_name)
+    except Exception as e:
+        print(f"[addons] транскрипт: {type(e).__name__}: {e}")
+        return None
+
+
 def format_dialogue(messages: list[dict], honorific: str, char_name: str) -> str:
     user_label = honorific or "Пользователь"
     assistant_label = char_name or "Ассистент"
     parts: list[str] = []
+    user_hook = _user_hook(char_name)
     for m in messages:
         if is_service_note(m):
             continue
@@ -102,6 +117,8 @@ def format_dialogue(messages: list[dict], honorific: str, char_name: str) -> str
         if role == "user":
             speaker = user_label
             from services import gestures as _gestures
+            if user_hook is not None and isinstance(content, str):
+                content = user_hook(content)
             content = _gestures.render_transcript(content)
         elif role == "assistant":
             if not (content or "").strip() and m.get("tool_calls"):
@@ -118,6 +135,8 @@ def format_dialogue(messages: list[dict], honorific: str, char_name: str) -> str
             except Exception:
                 attr = f' настроение="{assistant_label}: {mood["state"]}"'
         parts.append(f'<реплика от="{speaker}"{attr}>\n{content}\n</реплика>')
+    if user_hook is not None:
+        user_hook.report()
     return "\n".join(parts)
 
 
@@ -410,6 +429,8 @@ class MemoryRecord:
             if due:
                 lines.append(f"Запланировано на: {due}")
             lines.append(f"Статус: {status}")
+        if self.type == "заметка" and self.details.get("_shared"):
+            lines.append("Общая заметка: собеседник видит её и правит сам.")
         for k, v in self.details.items():
             if k.startswith("_"):
                 continue
@@ -1110,6 +1131,11 @@ class UnifiedMemory:
         from tools.builtin import register_builtin_tools
         reg = ToolRegistry()
         register_builtin_tools(reg)
+        try:
+            from tools.addon_tools import register_addon_tools
+            register_addon_tools(reg)
+        except Exception as e:
+            print(f"[addons] инструменты аддонов: {type(e).__name__}: {e}")
         self._registry = reg
         return reg
 
@@ -1171,7 +1197,15 @@ class UnifiedMemory:
             hidden.update(("read_url", "api_request", "view_image"))
         if not getattr(backend, "has_room", False):
             from tools.room_tools import ROOM_TOOL_NAMES
+            from tools.widget_tools import ROOM_WIDGET_TOOL_NAMES
             hidden.update(ROOM_TOOL_NAMES)
+            hidden.update(ROOM_WIDGET_TOOL_NAMES)
+        if not getattr(backend, "has_library", False):
+            from tools.library_tool import LIBRARY_TOOL_NAMES
+            hidden.update(LIBRARY_TOOL_NAMES)
+        elif getattr(backend, "tool_nudges", True):
+            from tools.library_tool import LIBRARY_SCHEMAS
+            overrides.update(LIBRARY_SCHEMAS)
         if not getattr(backend, "self_wake", False):
             from tools.wake import WAKE_TOOL_NAMES
             hidden.update(WAKE_TOOL_NAMES)
@@ -1224,15 +1258,41 @@ class UnifiedMemory:
         return n
 
     def handle_tool_call(self, tool_name: str, arguments: dict) -> str | None:
+        started = time.perf_counter()
+        self._addon_tool_event("tool_started", tool_name, arguments)
+        status, error, result = "error", "", None
+        try:
+            result, status = self._dispatch_tool_call(tool_name, arguments)
+            return result
+        except Exception as e:
+            error = type(e).__name__
+            raise
+        finally:
+            self._addon_tool_event(
+                "tool_done", tool_name, arguments, status=status, error=error,
+                ms=int((time.perf_counter() - started) * 1000), result=result)
+
+    def _dispatch_tool_call(self, tool_name: str, arguments: dict) -> tuple[str | None, str]:
         reg = self._ensure_registry()
-        if tool_name in self.family_tools()[0]:
-            return (f"Инструмент «{tool_name}» не найден. Вызови get_help() "
-                    f"для списка.")
+        not_found = (f"Инструмент «{tool_name}» не найден. Вызови get_help() "
+                     f"для списка.")
+        if tool_name in self.family_tools()[0] or reg.get(tool_name) is None:
+            return not_found, "not_found"
         from tools.room_tools import web_gate
         refusal = web_gate(self, tool_name, arguments or {})
         if refusal:
-            return refusal
-        return reg.handle(tool_name, arguments or {}, self._build_tool_context())
+            return refusal, "refused"
+        return reg.handle(tool_name, arguments or {}, self._build_tool_context()), "ok"
+
+    def _addon_tool_event(self, event: str, name: str, arguments, **extra) -> None:
+        try:
+            from services import addon_events
+            data = {"name": name, "args": arguments or {}}
+            data.update(extra)
+            addon_events.emit(event, state=getattr(self, "_session_state_ref", None),
+                              data=data)
+        except Exception:
+            pass
 
     def add_record(self, type: str, title: str, details: dict,
                    importance: float = 0.5, embed_text: str | None = None,

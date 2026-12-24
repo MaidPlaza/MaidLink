@@ -36,4 +36,5 @@
   width: 390px;
   background: var(--dashboard-chip-container-background);
   border-radius: var(--dashboard-chip-container-border-radius);
+  pointer-events: none;
 }

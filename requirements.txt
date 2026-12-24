@@ -14,3 +14,5 @@ Pillow>=10.0
 pypdf>=5.0
 
 ddgs>=9.0
+
+mini-racer==0.14.1

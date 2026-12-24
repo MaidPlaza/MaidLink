@@ -1,7 +1,7 @@
 import os
 import sys
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, os.pardir))
 sys.path.insert(0, ROOT)
@@ -11,6 +11,9 @@ for _pkg in ("api", "persona", "memory", "llm", "drawing", "services", "tools"):
     hiddenimports += collect_submodules(_pkg)
 hiddenimports += collect_submodules("uvicorn")
 hiddenimports += collect_submodules("ddgs")
+hiddenimports += collect_submodules("py_mini_racer")
+binaries = collect_dynamic_libs("py_mini_racer")
+datas = [d for d in collect_data_files("py_mini_racer") if not d[0].lower().endswith(".dll")]
 hiddenimports += [
     "app_paths", "config",
     "websockets", "websockets.legacy", "websockets.legacy.server",
@@ -28,8 +31,8 @@ excludes = [
 a = Analysis(
     [os.path.join(ROOT, "run_backend.py")],
     pathex=[ROOT],
-    binaries=[],
-    datas=[],
+    binaries=binaries,
+    datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

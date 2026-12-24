@@ -347,17 +347,18 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
     registry.register(SET_TIMER_TOOL)
 
     from tools.notes import (APPEND_NOTE_TOOL, DELETE_NOTE_TOOL,
-                             LIST_NOTES_TOOL, WRITE_NOTE_TOOL)
+                             LIST_NOTES_TOOL, SHOW_NOTE_TOOL, WRITE_NOTE_TOOL)
     registry.register(WRITE_NOTE_TOOL)
     registry.register(APPEND_NOTE_TOOL)
     registry.register(DELETE_NOTE_TOOL)
     registry.register(LIST_NOTES_TOOL)
+    registry.register(SHOW_NOTE_TOOL)
 
     from tools.web_tools import (API_REQUEST_TOOL, OPEN_ANIME_ART_TOOL,
                                  OPEN_URL_TOOL, PLAY_VIDEO_TOOL,
                                  SEARCH_ANIME_ART_TOOL, READ_URL_TOOL,
                                  SEARCH_IMAGES_TOOL, SET_IMAGE_SOURCE_TOOL,
-                                 SHOW_IMAGE_TOOL, VIEW_IMAGE_TOOL,
+                                 SEARCH_SHOWN_TOOL, SHOW_IMAGE_TOOL, VIEW_IMAGE_TOOL,
                                  WEB_SEARCH_TOOL)
     registry.register(WEB_SEARCH_TOOL)
     registry.register(OPEN_URL_TOOL)
@@ -369,6 +370,7 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
     registry.register(SEARCH_ANIME_ART_TOOL)
     registry.register(SHOW_IMAGE_TOOL)
     registry.register(OPEN_ANIME_ART_TOOL)
+    registry.register(SEARCH_SHOWN_TOOL)
     registry.register(SET_IMAGE_SOURCE_TOOL)
 
     from tools.app_tool import OPEN_APP_TOOL
@@ -379,6 +381,14 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
 
     from tools.room_tools import ROOM_TOOLS
     registry.register_many(list(ROOM_TOOLS))
+
+    from tools.library_tool import READ_LIBRARY_TOOL
+    registry.register(READ_LIBRARY_TOOL)
+
+    from tools.widget_tools import WIDGET_TOOLS
+    registry.register_many(list(WIDGET_TOOLS))
+    from tools.arrange_widgets import ARRANGE_WIDGETS_TOOL
+    registry.register(ARRANGE_WIDGETS_TOOL)
 
     from tools.wake import WAKE_ME_TOOL
     registry.register(WAKE_ME_TOOL)

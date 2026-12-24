@@ -34,6 +34,10 @@ export interface MaidLinkBridge {
 
   getPathForFile: (file: File) => string;
   pickFile: (kind: "checkpoint" | "addon") => Promise<string | null>;
+  saveAddonFile: (payload: { addonName: string; name: string; text: string }) =>
+    Promise<{ ok: boolean; saved?: boolean; error?: string }>;
+  openAddonFile: (payload: { addonName: string; accept: string[]; title?: string }) =>
+    Promise<{ ok: boolean; file?: { name: string; text: string } | null; error?: string }>;
 }
 
 declare global {

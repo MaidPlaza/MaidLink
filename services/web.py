@@ -110,18 +110,24 @@ def is_booru(domain: str) -> bool:
     return _booru_dialect(domain) is not None
 
 
-def _booru_request(dialect: str, dom: str, tagstr: str, limit: int):
+def is_danbooru(domain: str) -> bool:
+    return _booru_dialect(domain) == "danbooru"
+
+
+def _booru_request(dialect: str, dom: str, tagstr: str, limit: int, page: int = 1):
+    more = {} if page <= 1 else (
+        {"pid": page - 1} if dialect == "gelbooru" else {"page": page})
     if dialect == "gelbooru":
         return (f"https://{dom}/index.php",
                 {"page": "dapi", "s": "post", "q": "index", "json": "1",
-                 "tags": tagstr, "limit": limit},
+                 "tags": tagstr, "limit": limit, **more},
                 lambda d: (d.get("post") if isinstance(d, dict) else d) or [])
     if dialect == "moebooru":
         return (f"https://{dom}/post.json",
-                {"tags": tagstr, "limit": limit},
+                {"tags": tagstr, "limit": limit, **more},
                 lambda d: d if isinstance(d, list) else [])
     return (f"https://{dom}/posts.json",
-            {"tags": tagstr, "limit": limit},
+            {"tags": tagstr, "limit": limit, **more},
             lambda d: d if isinstance(d, list) else [])
 
 
@@ -161,6 +167,7 @@ def _booru_fields(dialect: str, dom: str, p: dict) -> dict | None:
         character = str(p.get("tag_string_character") or "")
         copyright_ = str(p.get("tag_string_copyright") or "")
         artist = str(p.get("tag_string_artist") or "")
+        original = str(p.get("file_url") or "")
     else:
         img = p.get("file_url") or p.get("sample_url") or ""
         thumb = p.get("preview_url") or ""
@@ -170,7 +177,7 @@ def _booru_fields(dialect: str, dom: str, p: dict) -> dict | None:
             page = f"https://{dom}/post/show/{p.get('id')}"
         title = p.get("tags") or ""
         tags = str(p.get("tags") or "").split()
-        character = copyright_ = artist = ""
+        character = copyright_ = artist = original = ""
     if not str(img).startswith("http"):
         return None
     kind = media_kind_of(str(img))
@@ -185,7 +192,7 @@ def _booru_fields(dialect: str, dom: str, p: dict) -> dict | None:
             "thumbnail": str(thumb), "source": dom, "page": page,
             "tags": tags, "character": character, "copyright": copyright_,
             "artist": artist, "rating": _norm_rating(dialect, p.get("rating")),
-            "score": score, "media": kind}
+            "score": score, "media": kind, "original": original}
 
 
 def allowed_booru_ratings(max_rating: str) -> set[str] | None:
@@ -247,7 +254,7 @@ def _is_metatag(tag: str) -> bool:
 
 
 def booru_search(domain: str, query: str, *, max_rating: str = "sfw",
-                 max_results: int = 6) -> list[dict]:
+                 max_results: int = 6, page: int = 1) -> list[dict]:
     import httpx
     dom = normalize_domain(domain)
     dialect = _booru_dialect(dom) or "danbooru"
@@ -266,7 +273,7 @@ def booru_search(domain: str, query: str, *, max_rating: str = "sfw",
     if rating_tag and not any(t.startswith("rating:") for t in kept):
         kept.append(rating_tag)
     tagstr = " ".join(kept)
-    url, params, parse = _booru_request(dialect, dom, tagstr, max_results)
+    url, params, parse = _booru_request(dialect, dom, tagstr, max_results, page)
     r = httpx.get(url, params=params, timeout=20,
                   headers={"User-Agent": "MaidLink"}, follow_redirects=True)
     r.raise_for_status()
@@ -362,7 +369,7 @@ def image_search(query: str, max_results: int = 6,
                          max_results=max_results))
     dom = normalize_domain(site) if site else ""
     q = f"{query} site:{dom}" if dom else query
-    want = max_results * 5 if dom else max_results
+    want = min(max(max_results, 100), max_results * 5) if dom else max_results
     from ddgs import DDGS
     out: list[dict] = []
     with DDGS() as d:
@@ -392,11 +399,26 @@ _SHOW_IMAGE_REMINDER = (
     "ты ничего не ⟨показала⟩, а ⟨соврала⟩.)")
 
 
-def format_anime_results(query: str, results: list[dict], site: str) -> str:
+_SEEN_REMINDER = (
+    "(С пометкой «уже ⟨показывала⟩» или «уже ⟨включала⟩» — то, что ⟪Господин⟫ ⟪видел⟫: "
+    "за новое не выдавай. Просят новое — бери без пометки. Вернуться к старому "
+    "можно, но нарочно: так и скажи.)")
+
+
+def _seen_mark(row: dict) -> str:
+    return f"({row['seen']}) " if row.get("seen") else ""
+
+
+def _seen_tail(results: list[dict]) -> list[str]:
+    return ["\n" + _SEEN_REMINDER] if any(r.get("seen") for r in results) else []
+
+
+def format_anime_results(query: str, results: list[dict], site: str,
+                         ids: bool = False, start: int = 1) -> str:
     lines = [QUARANTINE_HEADER,
              f"\nАниме-арты по «{query}» [{site}] — выбери подходящую по "
              f"ТЕГАМ и покажи ⟪Господину⟫ по номеру (show_image(number=N)):"]
-    for i, r in enumerate(results, 1):
+    for i, r in enumerate(results, start):
         head: list[str] = []
         if r.get("media") == "video":
             head.append("ВИДЕО")
@@ -407,26 +429,59 @@ def format_anime_results(query: str, results: list[dict], site: str) -> str:
         rating = str(r.get("rating") or "?")
         score = r.get("score")
         head.append(f"rating:{rating}" + (f", score {score}" if score else ""))
+        if ids and r.get("id") and is_danbooru(r.get("source") or ""):
+            head.append(f"id {r['id']}")
         tags = [str(t) for t in (r.get("tags") or [])]
         shown = ", ".join(tags[:_ANIME_TAGS_SHOWN])
         more = f" (+{len(tags) - _ANIME_TAGS_SHOWN} ещё)" \
             if len(tags) > _ANIME_TAGS_SHOWN else ""
-        lines.append(f"{i}. {' — '.join(head)}\n"
+        lines.append(f"{i}. {_seen_mark(r)}{' — '.join(head)}\n"
                      f"   теги: {shown}{more}")
+    lines += _seen_tail(results)
     lines.append("\n" + _SHOW_IMAGE_REMINDER)
     return "\n".join(lines)
 
 
-def format_image_results(query: str, results: list[dict]) -> str:
+def format_image_results(query: str, results: list[dict], start: int = 1) -> str:
     if not results:
         return (f"По запросу «{query}» картинок не нашлось. Можно поменять "
                 f"формулировку и поискать снова.")
     lines = [QUARANTINE_HEADER,
              f"\nКартинки по «{query}» (показать ⟪Господину⟫ — "
              f"show_image(number=N из списка)):"]
-    for i, r in enumerate(results, 1):
+    for i, r in enumerate(results, start):
         src = f" [{r['source']}]" if r.get("source") else ""
-        lines.append(f"{i}. {r['title']}{src}")
+        lines.append(f"{i}. {_seen_mark(r)}{r['title']}{src}")
+    lines += _seen_tail(results)
+    lines.append("\n" + _SHOW_IMAGE_REMINDER)
+    return "\n".join(lines)
+
+
+def format_shown(items: list[dict], start: int = 1, ids: bool = False) -> str:
+    from persona import shown_media
+    lines = [QUARANTINE_HEADER, "\nТы уже ⟨показывала⟩ ⟪Господину⟫:"]
+    for i, it in enumerate(items, start):
+        youtube = it.get("kind") == shown_media.VIDEO
+        head = ["видео с YouTube" if youtube else
+                "видео" if shown_media.is_video(it) else "картинка"]
+        if it.get("character") or it.get("copyright"):
+            head.append(" из ".join(str(it[k]) for k in ("character", "copyright")
+                                    if it.get(k)))
+        elif it.get("title"):
+            head.append(f"«{it['title']}»")
+        head.append(shown_media.mark(it).removeprefix("уже "))
+        if it.get("query"):
+            head.append(f"по запросу «{it['query']}»")
+        if it.get("asked"):
+            head.append(f"⟪Господин⟫ тогда: «{it['asked']}»")
+        if ids and it.get("id") and is_danbooru(it.get("source") or ""):
+            head.append(f"id {it['id']}")
+        lines.append(f"{i}. " + " — ".join(head))
+        if it.get("tags"):
+            lines.append("   теги: " + ", ".join(it["tags"][:_ANIME_TAGS_SHOWN]))
+    lines.append("\n(Показать снова — по номеру: картинку show_image(number=N), видео "
+                 "play_video(number=N). ⟪Господин⟫ это уже ⟪видел⟫: возвращаешься "
+                 "нарочно, так и скажи.)")
     lines.append("\n" + _SHOW_IMAGE_REMINDER)
     return "\n".join(lines)
 
@@ -443,8 +498,9 @@ def format_results(query: str, results: list[dict], links: bool = False) -> str:
             host = urlparse(r["url"]).hostname or ""
         except ValueError:
             pass
-        lines.append(f"{i}. {r['title']} [{host}]\n   {r['url']}\n"
+        lines.append(f"{i}. {_seen_mark(r)}{r['title']} [{host}]\n   {r['url']}\n"
                      f"   {r['snippet']}")
+    lines += _seen_tail(results)
     if links:
         lines.append("\n(Нужны подробности — прочитай страницу: read_url(url). "
                      "Открыть ссылку в браузере ⟪Господина|Госпожи⟫ — open_url(url), "
@@ -455,6 +511,16 @@ def format_results(query: str, results: list[dict], links: bool = False) -> str:
                      "из списка), включить видео — play_video(number=N). "
                      "Ссылки не перепечатывай: номер надёжнее.)")
     return "\n".join(lines)
+
+
+def youtube_title(video_id: str) -> str:
+    import httpx
+    try:
+        r = httpx.get("https://www.youtube.com/oembed", timeout=5, params={
+            "url": f"https://www.youtube.com/watch?v={video_id}", "format": "json"})
+        return str(r.json().get("title") or "")[:TITLE_CAP] if r.status_code == 200 else ""
+    except Exception:
+        return ""
 
 
 SEARCH_TOP_K_WIDE = 10

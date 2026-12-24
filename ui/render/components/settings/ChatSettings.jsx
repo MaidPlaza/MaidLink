@@ -1,62 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { useSettingsSnapshot, groupBySections, useSetting } from '@/lib/settings'
-import { useEnabledAddonIds } from '@/lib/addons'
-import { useThemeWaveActive } from '@/lib/themeWave'
-import Dropdown from './Dropdown'
-import Toggle from './Toggle'
-
-function Select({ value, options, onChange }) {
-  return <Dropdown value={value} options={options} onChange={onChange} className="settings-select" />
-}
-
-function Range({ value, min = 0, max = 100, step = 1, onChange }) {
-  return (
-    <div className="settings-range">
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={Number(value) || min}
-        onChange={(e) => onChange(e.target.value)}
-        className="settings-range-input"
-      />
-      <span className="settings-range-value">{Number(value) || min}</span>
-    </div>
-  )
-}
-
-function SettingControl({ descriptor }) {
-  const [value, setValue] = useSetting(descriptor.id)
-  const waveActive = useThemeWaveActive()
-  const locked = !!descriptor.lockDuringWave && waveActive
-  if (locked) {
-    return (
-      <div className="settings-control-locked" aria-disabled="true">
-        <SettingControlBody descriptor={descriptor} value={value} setValue={setValue} />
-      </div>
-    )
-  }
-  return <SettingControlBody descriptor={descriptor} value={value} setValue={setValue} />
-}
-
-function SettingControlBody({ descriptor, value, setValue }) {
-  if (descriptor.type === 'select') {
-    return <Select value={value} options={descriptor.options} onChange={setValue} />
-  }
-  if (descriptor.type === 'range') {
-    return (
-      <Range
-        value={value}
-        min={descriptor.min}
-        max={descriptor.max}
-        step={descriptor.step}
-        onChange={setValue}
-      />
-    )
-  }
-  return <Toggle value={!!value} onChange={setValue} />
-}
+import { useSettingsSnapshot, groupBySections } from '@/lib/settings'
+import { Row, SettingControl } from './SettingRow'
 
 function Section({ title, children }) {
   return (
@@ -67,20 +11,9 @@ function Section({ title, children }) {
   )
 }
 
-function Row({ label, children, last }) {
-  return (
-    <div className={`settings-row${last ? ' is-last' : ''}`}>
-      <span className="settings-row-label">{label}</span>
-      {children}
-    </div>
-  )
-}
-
 export default function ChatSettings({ open = false, home = 'settings' }) {
   const settings = useSettingsSnapshot()
-  const enabledAddons = useEnabledAddonIds()
-  const visible = settings.filter((d) => !d.hidden
-    && (!d.addon || enabledAddons.has(d.addon))
+  const visible = settings.filter((d) => !d.hidden && !d.addon
     && (d.home || 'settings') === home)
   const sections = groupBySections(visible)
 
@@ -101,6 +34,7 @@ export default function ChatSettings({ open = false, home = 'settings' }) {
     updateFades()
     const ro = new ResizeObserver(updateFades)
     ro.observe(el)
+    for (const child of el.children) ro.observe(child)
     return () => ro.disconnect()
   }, [updateFades, sections.length])
 

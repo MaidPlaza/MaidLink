@@ -9,6 +9,10 @@ html, body {
   background: transparent;
   overflow: hidden;
 }
+body {
+  position: relative;
+  overflow: clip;
+}
 
 .drag-region {
   position: absolute;

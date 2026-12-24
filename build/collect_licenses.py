@@ -109,6 +109,9 @@ def main() -> int:
         index.append("LLVM-OpenMP-LICENSE.txt — libomp.dll (Apache-2.0 WITH LLVM-exception)")
     else:
         missing.append("LLVM OpenMP: нет llama-server/LICENSE-LLVM-OpenMP (py build/fetch_llama_server.py)")
+    shutil.copyfile(STATIC / "V8-LICENSES.txt", OUT / "V8-LICENSES.txt")
+    index.append("V8-LICENSES.txt — движок кода аддонов, mini_racer.dll и icudtl.dat: V8, ICU "
+                 "и библиотеки внутри них")
     shutil.copyfile(STATIC / "FAIPL-1.0-SD.txt", OUT / "FAIPL-1.0-SD.txt")
     index.append("FAIPL-1.0-SD.txt — эмбеддинги рисования lazypos/lazyneg/lazyhand/lazywet "
                  "(Lazy Embeddings, civitai.com/models/1302719)")

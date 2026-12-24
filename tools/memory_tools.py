@@ -141,6 +141,12 @@ def handle_search_memory(args: dict, ctx: ToolContext) -> str:
     return "\n".join(lines)
 
 
+def _read_details(rec) -> str:
+    from tools.notes import mark_seen
+    mark_seen(rec)
+    return rec.format_details()
+
+
 def handle_get_details(args: dict, ctx: ToolContext) -> str:
     mem = ctx.memory
     if mem is None:
@@ -159,7 +165,7 @@ def handle_get_details(args: dict, ctx: ToolContext) -> str:
         exact.access_count += 1
         if ctx.debug:
             print(f"[MEM] → найдено (точно): {priv(exact.title)}")
-        return exact.format_details()
+        return _read_details(exact)
 
     partial = [r for r in mem.records if not r.is_forgotten
                and (tl in r.title.lower() or r.title.lower() in tl)]
@@ -168,7 +174,7 @@ def handle_get_details(args: dict, ctx: ToolContext) -> str:
         rec.last_accessed = time.time()
         rec.access_count += 1
         return (f"(точного «{title}» нет; ближайшая запись — «{rec.title}»)\n"
-                + rec.format_details())
+                + _read_details(rec))
     if partial:
         options = "\n".join(f"- «{r.title}» ({r.type})" for r in partial[:5])
         return (f"Под «{title}» подходит несколько записей:\n{options}\n"
@@ -180,7 +186,7 @@ def handle_get_details(args: dict, ctx: ToolContext) -> str:
               f"{priv(', '.join(r.title for r in mem.records[:10]), 300)}")
     if len(near) == 1:
         return (f"(точного «{title}» нет; ближайшая запись — "
-                f"«{near[0].title}»)\n" + near[0].format_details())
+                f"«{near[0].title}»)\n" + _read_details(near[0]))
     if near:
         options = "\n".join(f"- «{r.title}» ({r.type})" for r in near)
         return (f"Запись «{title}» не найдена. Похожие:\n{options}\n"

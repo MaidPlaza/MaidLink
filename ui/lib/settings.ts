@@ -22,10 +22,10 @@ export interface SettingDescriptor {
   component?: ComponentType;
   order?: number;
   sectionOrder?: number;
-  persist?: "local" | "backend";
+  persist?: "local" | "backend" | "addon";
   addon?: string;
   lockDuringWave?: boolean;
-  home?: "settings" | "context-model";
+  home?: "settings" | "context-model" | "addons";
   hidden?: boolean;
 }
 
@@ -42,7 +42,7 @@ export function registerSetting(d: SettingDescriptor): void {
   _ids.add(d.id);
   _list.push(d);
   if (d.type !== "custom" && d.default !== undefined && !_values.has(d.id)) {
-    if (d.persist === "backend") {
+    if (d.persist === "backend" || d.persist === "addon") {
       _values.set(d.id, d.default);
     } else {
       const stored = _readStored(d.id);
@@ -142,11 +142,41 @@ async function _persistBackendSetting(
   }
 }
 
+export function seedSettingValues(values: Record<string, boolean | string>): void {
+  let changed = false;
+  for (const [id, v] of Object.entries(values)) {
+    if (_values.get(id) !== v) { _values.set(id, v); changed = true; }
+  }
+  if (changed) _valueListeners.forEach((l) => l());
+}
+
+async function _persistAddonSetting(
+  d: SettingDescriptor, value: boolean | string, prev: boolean | string | undefined,
+): Promise<void> {
+  const addonId = d.addon || "";
+  const key = d.id.slice(`addon.${addonId}.`.length);
+  let ok = false;
+  try {
+    const r = await api.setAddonSettings(addonId, { [key]: value });
+    ok = !!r.ok;
+    if (!ok) console.warn(`[settings] «${d.id}»: ${r.error || "отказ бэкенда"}`);
+  } catch {
+    console.warn(`[settings] «${d.id}»: бэкенд не ответил`);
+  }
+  if (!ok && _values.get(d.id) === value) {
+    if (prev === undefined) _values.delete(d.id);
+    else _values.set(d.id, prev);
+    _valueListeners.forEach((l) => l());
+  }
+}
+
 export function setSettingValue(id: string, value: boolean | string): void {
   const prev = _values.get(id);
   _values.set(id, value);
   const d = _descById(id);
-  if (d?.persist === "backend") {
+  if (d?.persist === "addon") {
+    void _persistAddonSetting(d, value, prev);
+  } else if (d?.persist === "backend") {
     void _persistBackendSetting(id, value, prev);
   } else {
     try {

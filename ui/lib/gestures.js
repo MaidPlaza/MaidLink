@@ -1,5 +1,6 @@
 export const GESTURE_EVENT = 'maid:gesture'
 export const GESTURE_PREFIX = 'жест:'
+export const ACTION_PREFIX = 'действие:'
 export const FALLBACK_GESTURES = [
   { id: 'headpat', label: 'гладит тебя по голове', title: 'Погладить по голове',
     zone: 'head', token: '⟦жест: гладит тебя по голове⟧' },
@@ -11,7 +12,10 @@ export function dispatchGesture(gesture) {
 
 export function gestureChipText(inner) {
   const t = String(inner || '').trim()
-  return t.startsWith(GESTURE_PREFIX) ? t.slice(GESTURE_PREFIX.length).trim() : t
+  for (const p of [GESTURE_PREFIX, ACTION_PREFIX]) {
+    if (t.startsWith(p)) return t.slice(p.length).trim()
+  }
+  return t
 }
 
 export function insertAtCaret(value, start, end, token) {

@@ -1,17 +1,4 @@
 {
-  "_meta": {
-    "source": "https://danbooru.donmai.us/wiki_pages/tag_groups",
-    "fetched": "2026-06-03",
-    "format": "spaces (prompt-ready), not underscores",
-    "structure": "group -> subgroup -> [tags] (плоский словарь, без rating-уровня)",
-    "note": "Канонические danbooru-теги для drawing-подсистемы. Чистый словарь тегов; рейтинг (sfw/nsfw), зона и метки вынесены в tag_attributes.json (per-tag). Цвет/узор композиционны: хранится базовый тег.",
-    "rating_note": "Рейтинг тега — в tag_attributes.json (поле 'rating': 'nsfw'; sfw = отсутствие поля). Источник nsfw-членства — NSFW_PATHS в scripts/build_tag_attributes.py.",
-    "coverage": "SFW: ~34 группы повседневной композиции. NSFW: ~11 групп/подгрупп (преимущественно анатомия тела/действия).",
-    "nsfw_excluded": "Намеренно исключены abusive/illegal категории: rape/molestation, underage (loli/shota/ageplay), guro/mutilation, scat/watersports, bestiality, necrophilia, incest, vore.",
-    "attire_note": "Группы attire/headwear/legwear/sleeves в развёрнутом виде (базовый тег), цвет/узор — отдельная композиционная часть.",
-    "composition_added": "2026-09-29: композиционные теги (где тело, позы, ракурс/кадр, занятия) — лаборатория eval_draw_diversity: без них композитор терял «на полу», селфи, «по-турецки»",
-    "groups_added": "2026-09-29: пять групп вики (posture, focus_tags, gestures, body_parts, nudity) — популярные недостающие; новые подгруппы hands/clothes и attire/clothing_state"
-  },
   "posture": {
     "basic_positions": [
       "kneeling",

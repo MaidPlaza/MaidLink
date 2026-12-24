@@ -1,0 +1,106 @@
+.model-source-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-bottom: 10px;
+  border-bottom: var(--chat-settings-model-source-tabs-border-bottom);
+}
+.model-source-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin-bottom: -1px;
+  padding: var(--chat-settings-model-source-tab-padding);
+  border: var(--chat-settings-model-source-tab-border);
+  border-bottom: var(--chat-settings-model-source-tab-border-bottom);
+  border-radius: var(--chat-settings-model-source-tab-border-radius);
+  background: var(--chat-settings-model-source-tab-background);
+  color: var(--chat-settings-model-source-tab-font-color);
+  font-family: var(--chat-settings-model-source-tab-font);
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  opacity: var(--chat-settings-model-source-tab-opacity);
+  transition: opacity .15s ease, border-color .15s ease, background-color .15s ease;
+}
+.model-source-tab:hover { opacity: var(--chat-settings-model-source-tab-opacity-hover); }
+.model-source-tab.is-view {
+  cursor: default;
+  opacity: var(--chat-settings-model-source-tab-opacity-view);
+  border-bottom-color: var(--chat-settings-model-source-tab-border-color-view);
+  background: var(--chat-settings-model-source-tab-background-view);
+}
+.model-source-tab-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.model-source-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--chat-settings-model-source-tab-title-font-size);
+  font-weight: var(--chat-settings-model-source-tab-title-font-weight);
+}
+.model-source-tab-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--chat-settings-model-source-tab-line-font-size);
+  line-height: var(--chat-settings-model-source-tab-line-line-height);
+  opacity: var(--chat-settings-model-source-tab-line-opacity);
+}
+.model-source-tab-badge {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: var(--chat-settings-model-source-badge-padding);
+  border-radius: var(--chat-settings-model-source-badge-border-radius);
+  background: var(--chat-settings-model-source-badge-background);
+  color: var(--chat-settings-model-source-badge-font-color);
+  font-size: var(--chat-settings-model-source-badge-font-size);
+  font-weight: var(--chat-settings-model-source-badge-font-weight);
+  letter-spacing: var(--chat-settings-model-source-badge-letter-spacing);
+  text-transform: uppercase;
+}
+
+.model-source-banner {
+  margin-bottom: 10px;
+  padding: var(--chat-settings-model-source-banner-padding);
+  border: var(--chat-settings-model-source-banner-border);
+  border-radius: var(--chat-settings-model-source-banner-border-radius);
+  background: var(--chat-settings-model-source-banner-background);
+  color: var(--chat-settings-model-source-banner-font-color);
+  font-family: var(--chat-settings-model-source-banner-font);
+  font-size: var(--chat-settings-model-source-banner-font-size);
+  line-height: var(--chat-settings-model-source-banner-line-height);
+}
+
+.model-group {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: var(--chat-settings-model-source-group-border-top);
+}
+.model-source-body > .model-group:first-child,
+.model-source-banner + .model-group {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+.model-group-title {
+  margin-bottom: 8px;
+  font-family: var(--chat-settings-model-source-group-title-font);
+  font-size: var(--chat-settings-model-source-group-title-font-size);
+  font-weight: var(--chat-settings-model-source-group-title-font-weight);
+  letter-spacing: var(--chat-settings-model-source-group-title-letter-spacing);
+  text-transform: uppercase;
+  color: var(--chat-settings-model-source-group-title-font-color);
+  opacity: var(--chat-settings-model-source-group-title-opacity);
+}
+.model-group-title + .model-details-group { margin-top: 0; }
+.model-row-hint {
+  display: block;
+  margin-top: 1px;
+  font-size: var(--chat-settings-model-source-hint-font-size);
+  opacity: var(--chat-settings-model-source-hint-opacity);
+}

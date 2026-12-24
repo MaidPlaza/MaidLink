@@ -1,4 +1,5 @@
 import { authHeaders, wsProtocols } from "@/lib/auth";
+import type { FieldLayout, WidgetMove } from "@/lib/widgetArrange";
 
 const API_PORT = (import.meta.env.VITE_API_PORT as string | undefined) || "8001";
 const API_BASE = `http://localhost:${API_PORT}`;
@@ -92,6 +93,7 @@ export interface ModelPresetFit {
   model: string;
   model_label: string;
   available: boolean;
+  cloud?: boolean;
   vision: boolean;
   experimental: boolean;
   ctx: number;
@@ -118,6 +120,7 @@ export interface ModelPreset extends Partial<ModelPresetFit> {
 }
 export interface ModelPresetsResponse {
   current: string;
+  live?: ModelPresetFit;
   machine: { gpu: string; gpu_available: boolean; vram_mib: number; vram_free_mib: number; ram_mib: number };
   presets: ModelPreset[];
 }
@@ -273,6 +276,14 @@ export type ServerMessage =
   | { type: "room_approval_closed"; id: string; decision: RoomDecision | "timeout" }
   | { type: "room_change"; change_id: string; op: string; path: string;
       owner?: string; verb?: string }
+  | { type: "addon_notice"; addon_id: string; name: string; text: string }
+  | { type: "addon_panel"; addon_id: string; name: string; panel: AddonPanel | null; open?: boolean }
+  | { type: "addons_changed"; addon_id?: string; reason?: string }
+  | { type: "addon_sound"; addon_id: string; src: string }
+  | ({ type: "base_widgets"; open?: string[] } & BaseWidgetsState)
+  | { type: "widget_layout"; req: string; character: string; moves?: WidgetMove[] }
+  | ({ type: "addon_command"; addon_id: string; name: string; command: string; reply: string; error?: boolean } & AddonAsks)
+  | { type: "user_screen"; text: string; parts?: number }
   | {
       type: "persona_status";
       state: string | null;
@@ -287,6 +298,43 @@ export type ServerMessage =
   | { type: "debug"; tag: string; data?: unknown }
   | { type: "done" }
   | { type: "error"; text: string };
+
+export type WidgetCounter = { id: number; title: string; value: number };
+export type WidgetImage = { id: number; path: string; v?: string; missing?: boolean };
+export type WidgetNote = { id: string; title: string; text: string; shared?: boolean; rev?: number };
+export type WidgetTimer = { id: string; label: string; total: number; fire_at: number; done: boolean };
+export type BaseWidgetsState = {
+  character: string;
+  counters: WidgetCounter[];
+  closed: WidgetCounter[];
+  images: WidgetImage[];
+  notes: WidgetNote[];
+  timers: WidgetTimer[];
+  note_ids?: string[];
+  shared_closed?: { id: string; title: string }[];
+  limits?: {
+    counters: number; images: number; notes?: number; title: number; min: number; max: number;
+    timers?: number; timer_min?: number; timer_max?: number; timer_label?: number;
+    note_text?: number;
+  };
+};
+export type BaseWidgetsOp =
+  | { op: "counter_add"; title?: string }
+  | { op: "counter_step"; id: number; delta: number }
+  | { op: "counter_title"; id: number; title: string }
+  | { op: "counter_close"; id: number }
+  | { op: "counter_restore"; id: number }
+  | { op: "image_close"; id: number }
+  | { op: "note_close"; id: string }
+  | { op: "shared_add" }
+  | { op: "shared_open"; id: string }
+  | { op: "shared_edit"; id: string; text: string; base: string }
+  | { op: "shared_title"; id: string; title: string }
+  | { op: "timer_start"; seconds: number; label: string }
+  | { op: "timer_add"; id: string }
+  | { op: "timer_close"; id: string }
+  | { op: "timer_again"; id: string };
+export type BaseWidgetsResult = BaseWidgetsState & { ok: boolean; error?: string; id?: string };
 
 async function fetchJson<T>(path: string): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, { headers: authHeaders() });
@@ -353,6 +401,12 @@ export type WardrobeStyling = GachaState & {
   }>;
 };
 
+export interface CloudEffort {
+  session: string;
+  reflection: string;
+  other: string;
+}
+
 export interface CloudEndpoint {
   base: string;
   label: string;
@@ -362,6 +416,8 @@ export interface CloudEndpoint {
   model: string;
   profile: string;
   vision: string;
+  service_thinking?: string;
+  effort?: CloudEffort;
   current: boolean;
 }
 
@@ -376,9 +432,14 @@ export interface CloudInfo {
   model_id?: string;
   profile?: string;
   vision?: string;
+  service_thinking?: string;
+  effort?: CloudEffort;
   endpoints?: CloudEndpoint[];
-  profiles?: Array<{ value: string; label: string }>;
+  profiles?: Array<{ value: string; label: string; hint?: string }>;
+  auto?: CloudAuto | null;
 }
+
+export interface CloudAuto { profile: string; vision: boolean }
 
 export const api = {
   character: () => fetchJson<CharacterResponse>("/api/character"),
@@ -465,6 +526,7 @@ export const api = {
         key: string;
         label: string;
         available: boolean;
+        cloud?: boolean;
         ctx_steps?: Array<{ ctx: number; hist: number }>;
         ctx_current?: number;
         ctx_default?: number;
@@ -624,16 +686,23 @@ export const api = {
       user_gender?: string;
     }>("/api/setup/status"),
   cloudInfo: () => fetchJson<CloudInfo>("/api/cloud"),
+  cloudProfile: (model: string, base: string) =>
+    fetchJson<{ auto: CloudAuto | null }>(
+      `/api/cloud/profile?model=${encodeURIComponent(model)}&base=${encodeURIComponent(base)}`),
   cloudModels: (base: string, key?: string) =>
     postJson<{ ok?: boolean; models?: string[];
                recommended?: Array<{ id: string; label: string; hint: string }>;
                field?: string; error?: string }>(
       "/api/cloud/models", key ? { base, key } : { base }),
   cloudConnect: (form: { base: string; model: string; key?: string;
-                         profile?: string; vision?: string }) =>
+                         profile?: string; vision?: string;
+                         service_thinking?: string; effort?: CloudEffort }) =>
     postJson<{ ok?: boolean; choice?: string; label?: string; verified?: boolean;
                warning?: string; field?: string; error?: string }>(
       "/api/cloud/connect", form),
+  cloudOptions: (patch: { service_thinking?: string; effort?: Partial<CloudEffort> }) =>
+    postJson<{ ok?: boolean; service_thinking?: string; effort?: CloudEffort; error?: string }>(
+      "/api/cloud/options", patch),
   cloudForget: (base: string) =>
     postJson<{ ok?: boolean; endpoints?: CloudEndpoint[]; error?: string }>(
       "/api/cloud/forget", { base }),
@@ -694,17 +763,191 @@ export const api = {
       { path },
     ),
   addons: () =>
-    fetchJson<{ addons: Array<{ id: string; name: string; description: string; enabled: boolean; capabilities: string[] }> }>(
-      "/api/addons",
-    ),
-  setAddon: (id: string, enabled: boolean) =>
-    postJson<{ ok: boolean; addon: string; enabled: boolean }>(`/api/addons/${id}`, { enabled }),
+    fetchJson<{ addons: AddonInfo[]; allow_dangerous?: boolean }>("/api/addons"),
+  setAddon: (id: string, enabled: boolean, accept?: string[], risksAck?: boolean) =>
+    postJson<AddonToggleResult>(`/api/addons/${id}`, accept
+      ? { enabled, accept, ...(risksAck ? { risks_ack: true } : {}) }
+      : { enabled }),
+  setAddonPolicy: (allowDangerous: boolean) =>
+    postJson<{ ok: boolean; allow_dangerous: boolean }>("/api/addons/policy",
+      { allow_dangerous: allowDangerous }),
   installAddon: (path: string) =>
-    postJson<{ ok: boolean; error?: string; addon?: { id: string; name: string; description: string } }>(
+    postJson<{
+      ok: boolean; error?: string; replaced?: string | null;
+      needs_consent?: boolean; permissions?: AddonPermission[];
+      addon?: { id: string; name: string; description: string };
+    }>(
       "/api/addons/install",
       { path },
     ),
+  addonUi: () =>
+    fetchJson<{ markup: AddonMarkupRule[]; panels: AddonPanelEntry[]; commands?: AddonCommand[];
+               transform?: AddonTransform[];
+               interactions?: AddonInteraction[] }>(
+      "/api/addons/ui"),
+  addonLog: (id: string, lines = 200) =>
+    fetchJson<{ ok: boolean; lines?: string[]; error?: string }>(
+      `/api/addons/${id}/log?lines=${lines}`),
+  widgetField: (body: { character: string; open: string[]; expanded: boolean }) =>
+    postJson<{ ok: boolean; error?: string }>("/api/widgets/field", body),
+  widgetLayout: (body: { req: string; character: string } & Partial<FieldLayout>) =>
+    postJson<{ ok: boolean; error?: string }>("/api/widgets/layout", body),
+  baseWidgets: () => fetchJson<BaseWidgetsResult>("/api/widgets/base"),
+  baseWidgetsChange: (character: string, change: BaseWidgetsOp) =>
+    postJson<BaseWidgetsResult>("/api/widgets/base", { character, ...change }),
+  addonAction: (id: string, action: string, args?: Record<string, unknown>) =>
+    postJson<AddonActionResult>(`/api/addons/${id}/action`, { action, args: args || {} }),
+  addonAnswer: (id: string, body: { token: string; value?: unknown;
+                                    file?: { name: string; text: string }; cancel?: boolean }) =>
+    postJson<AddonActionResult>(`/api/addons/${id}/answer`, body),
+  setAddonSettings: (id: string, values: Record<string, boolean | string | number>) =>
+    postJson<{ ok: boolean; error?: string; values?: Record<string, boolean | string | number> }>(
+      `/api/addons/${id}/settings`,
+      { values },
+    ),
 };
+
+export interface AddonPermission {
+  id: string;
+  label: string;
+  detail: string;
+  loud: boolean;
+  danger?: boolean;
+  risks?: string[];
+  note?: string;
+}
+
+export interface AddonInteraction {
+  addon_id: string;
+  addon_name: string;
+  id: string;
+  title: string;
+  label: string;
+  token: string;
+}
+
+export interface AddonSettingDesc {
+  key: string;
+  type: "toggle" | "select" | "range";
+  label: string;
+  default: boolean | string | number;
+  options?: { value: string; label: string }[];
+  min?: number;
+  max?: number;
+  step?: number;
+}
+
+export interface AddonInfo {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  switched_on?: boolean;
+  capabilities: string[];
+  permissions?: AddonPermission[];
+  needs_consent?: boolean;
+  errors?: string[];
+  disabled_reason?: string | null;
+  danger?: boolean;
+  danger_reason?: string | null;
+  has_code?: boolean;
+  tools?: string[];
+  commands?: string[];
+  settings?: AddonSettingDesc[];
+  setting_values?: Record<string, boolean | string | number>;
+}
+
+export type AddonToggleResult = {
+  ok: boolean;
+  addon: string;
+  enabled?: boolean;
+  needs_consent?: boolean;
+  dangerous_off?: boolean;
+  permissions?: AddonPermission[];
+  errors?: string[];
+  error?: string;
+};
+
+export interface AddonMarkupRule {
+  marker: string;
+  close?: string;
+  color?: string;
+  weight?: number;
+  italic?: boolean;
+  effect?: string;
+  font?: string;
+  addon_id: string;
+}
+
+export interface AddonCommand {
+  name: string;
+  description: string;
+  usage: string;
+  addon_id: string;
+  addon_name: string;
+}
+
+export type AddonPanelItem =
+  | { type: "text"; text: string }
+  | { type: "stat"; label: string; value: string }
+  | { type: "bar"; label: string; value: number; max: number }
+  | { type: "list"; items: string[] }
+  | { type: "button"; label: string; action: string; args: Record<string, unknown>; confirm?: string }
+  | { type: "image"; src: string; alt: string; width?: number; height?: number }
+  | { type: "board"; cols: number; cells: AddonBoardCell[]; action?: string;
+      args?: Record<string, unknown> }
+  | { type: "row"; items: AddonPanelItem[] };
+
+export interface AddonBoardCell {
+  text: string;
+  tone?: "a" | "b";
+  mark?: boolean;
+  off?: boolean;
+}
+
+export interface AddonPanel {
+  title?: string;
+  width?: number;
+  items: AddonPanelItem[];
+}
+
+export interface AddonPanelEntry {
+  addon_id: string;
+  name: string;
+  panel: AddonPanel;
+}
+
+export interface AddonTransform {
+  addon_id: string;
+  clean: string[];
+  replace: { from: string; to: string }[];
+}
+
+export interface AddonDialogAsk {
+  token: string;
+  kind: "confirm" | "input" | "choice";
+  title: string;
+  text: string;
+  ok: string;
+  input?: { placeholder: string; value: string; max: number };
+  choices?: { label: string; value: string }[];
+}
+
+export interface AddonAsks {
+  sound?: string;
+  open?: boolean;
+  dialog?: AddonDialogAsk;
+  export?: { name: string; text: string };
+  import?: { token: string; accept: string[]; title: string };
+  say?: string;
+}
+
+export interface AddonActionResult extends AddonAsks {
+  ok: boolean;
+  error?: string;
+  notice?: string | null;
+  panel?: AddonPanel | null;
+}
 
 export type ChatCallbacks = {
   onThinking?: (text: string) => void;
@@ -735,6 +978,14 @@ export type ChatCallbacks = {
   onRoomApproval?: (req: RoomApproval) => void;
   onRoomApprovalClosed?: (id: string, decision: RoomDecision | "timeout") => void;
   onRoomChange?: (change: RoomChange) => void;
+  onAddonNotice?: (addonId: string, name: string, text: string) => void;
+  onAddonPanel?: (addonId: string, name: string, panel: AddonPanel | null, open?: boolean) => void;
+  onAddonsChanged?: (addonId?: string, reason?: string) => void;
+  onAddonSound?: (addonId: string, src: string) => void;
+  onBaseWidgets?: (state: BaseWidgetsState, open: string[]) => void;
+  onWidgetLayout?: (req: string, character: string, moves: WidgetMove[]) => void;
+  onAddonCommand?: (msg: { addon_id: string; name: string; command: string; reply: string; error?: boolean } & AddonAsks) => void;
+  onUserScreen?: (text: string, parts: number) => void;
   onPersonaStatus?: (state: string | null, reason: string) => void;
   onPortraitUpdated?: (character_id: string, url: string) => void;
   onGachaChanged?: () => void;
@@ -846,6 +1097,33 @@ export class ChatSocket {
             if (change.path) this.callbacks.onRoomChange?.(change);
             break;
           }
+          case "addon_notice":
+            if (msg.text) this.callbacks.onAddonNotice?.(msg.addon_id, msg.name, msg.text);
+            break;
+          case "addon_panel":
+            this.callbacks.onAddonPanel?.(msg.addon_id, msg.name, msg.panel, msg.open);
+            break;
+          case "addons_changed":
+            this.callbacks.onAddonsChanged?.(msg.addon_id, msg.reason);
+            break;
+          case "addon_sound":
+            if (msg.src) this.callbacks.onAddonSound?.(msg.addon_id, msg.src);
+            break;
+          case "base_widgets": {
+            const { type: _t, open, ...state } = msg;
+            this.callbacks.onBaseWidgets?.(state, Array.isArray(open) ? open : []);
+            break;
+          }
+          case "widget_layout":
+            this.callbacks.onWidgetLayout?.(msg.req, msg.character,
+              Array.isArray(msg.moves) ? msg.moves : []);
+            break;
+          case "addon_command":
+            this.callbacks.onAddonCommand?.(msg);
+            break;
+          case "user_screen":
+            this.callbacks.onUserScreen?.(msg.text, Math.max(1, Number(msg.parts) || 1));
+            break;
           case "persona_status":
             this.callbacks.onPersonaStatus?.(msg.state, msg.reason);
             break;
@@ -878,10 +1156,11 @@ export class ChatSocket {
     };
   }
 
-  send(text: string, image?: string) {
+  send(text: string, image?: string, origin?: "app") {
     if (this.ws?.readyState === WebSocket.OPEN) {
-      const msg: { type: string; text: string; image?: string } = { type: "message", text };
+      const msg: { type: string; text: string; image?: string; origin?: string } = { type: "message", text };
       if (image) msg.image = image;
+      if (origin) msg.origin = origin;
       this.ws.send(JSON.stringify(msg));
     }
   }

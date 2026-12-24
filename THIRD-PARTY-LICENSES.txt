@@ -16,9 +16,18 @@ BUNDLED IN THE INSTALLER
                                               LICENSE.electron.txt,
                                               LICENSES.chromium.html)
 - React, React DOM, scheduler ............... MIT
+- ProseMirror (prosemirror-*), orderedmap,
+  rope-sequence, w3c-keyname ................ MIT
+                                              (c) Marijn Haverbeke and others
 - llama.cpp (llama-server.exe, ggml*.dll) ... MIT
 - LLVM OpenMP runtime (libomp.dll, ships
   with the llama.cpp build) ................. Apache-2.0 WITH LLVM-exception
+- mini-racer (mini_racer.dll, runs add-on
+  code) ..................................... ISC, (c) 2018 Sqreen
+  with V8 ................................... BSD-3-Clause
+  and ICU (icudtl.dat) ...................... Unicode License V3
+                                              (V8, ICU and the libraries built
+                                              into them: V8-LICENSES.txt)
 - Python 3.13 runtime ....................... PSF License
 - PyInstaller bootloader (backend.exe) ...... GPL-2.0-or-later with the PyInstaller
                                               bootloader exception

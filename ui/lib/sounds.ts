@@ -130,6 +130,13 @@ class SoundManager {
     void a.play().catch(() => {});
   }
 
+  playUrl(url: string, gain = 1): void {
+    if (!this._enabled || this._volume <= 0 || !url) return;
+    const a = new Audio(url);
+    a.volume = clamp01(this._volume * gain);
+    void a.play().catch(() => {});
+  }
+
   playMood(mood?: string | null): void {
     this.play(MOOD_SOUND[mood ?? ""] ?? "msg_neutral", { humanize: 0.03 });
   }

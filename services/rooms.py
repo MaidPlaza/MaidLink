@@ -14,10 +14,20 @@ from pathlib import Path
 ROOMS_DIR = "rooms"
 SERVICE_DIR = ".room"
 
-WRITE_EXTS = (".txt", ".md", ".csv", ".tsv", ".json", ".yaml", ".yml", ".ini",
-              ".log", ".srt", ".svg")
 DOCUMENT_EXTS = (".pdf", ".docx")
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+BINARY_EXTS = frozenset((
+    *IMAGE_EXTS, *DOCUMENT_EXTS,
+    ".ico", ".tif", ".tiff", ".heic", ".avif", ".psd",
+    ".doc", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".epub",
+    ".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".opus",
+    ".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv",
+    ".zip", ".7z", ".rar", ".gz", ".tar", ".bz2", ".xz", ".iso",
+    ".exe", ".dll", ".msi", ".lnk", ".sys", ".com", ".scr", ".bin", ".so", ".dylib",
+    ".pyc", ".class", ".jar", ".apk", ".wasm",
+    ".ttf", ".otf", ".woff", ".woff2",
+    ".db", ".sqlite", ".gguf", ".safetensors", ".ckpt", ".pt", ".onnx", ".maid",
+))
 
 MAX_WRITE_CHARS = 200_000
 MAX_READ_BYTES = 5 * 1024 * 1024
@@ -314,7 +324,8 @@ def read_file(room: Path, rel, start: int = 0) -> dict:
         size = target.stat().st_size
         info = {"path": rel_n, "size": size, "hash": file_hash(target),
                 "owner": OWNER_SELF if rel_n in data["files"] else OWNER_USER,
-                "origin": str((data["files"].get(rel_n) or {}).get("origin") or "")}
+                "origin": str((data["files"].get(rel_n) or {}).get("origin") or ""),
+                "source": str((data["files"].get(rel_n) or {}).get("source") or "")}
         ext = target.suffix.lower()
         if ext in IMAGE_EXTS:
             if size > MAX_IMAGE_BYTES:
@@ -360,10 +371,13 @@ def read_text(room: Path, rel) -> str:
 
 def _check_writable_name(rel_n: str) -> None:
     ext = Path(rel_n).suffix.lower()
-    if ext not in WRITE_EXTS:
-        raise RoomError(
-            "создавать и переписывать можно только текстовые файлы: "
-            + ", ".join(WRITE_EXTS) + (f" (у тебя «{ext}»)" if ext else " (у имени нет расширения)"))
+    if ext in BINARY_EXTS:
+        hint = (" Рисунок можно сделать файлом .svg, арт с danbooru сохраняет "
+                "save_image" if ext in IMAGE_EXTS else
+                " Текст документа — файлом .md или .txt" if ext in (*DOCUMENT_EXTS, ".doc", ".odt")
+                else "")
+        raise RoomError(f"«{ext}» — не текстовый формат: текстом такой файл не "
+                        f"сделать{'.' + hint if hint else ''}")
 
 
 SVG_NS = "http://www.w3.org/2000/svg"
@@ -501,6 +515,85 @@ def write_file(room: Path, rel, content: str, *, origin: str = "") -> Change:
             data["files"][rel_n] = entry
         return _record(room, data, "overwrite" if existed else "create", rel_n, owner,
                        change_id=change_id, hash=new_hash, **extra)
+
+
+_IMAGE_FORMAT_EXT = {"PNG": ".png", "JPEG": ".jpg", "MPO": ".jpg", "WEBP": ".webp",
+                     "GIF": ".gif", "BMP": ".bmp"}
+
+
+def safe_stem(text, cap: int = 60) -> str:
+    clean = _BAD_CHARS.sub("_", str(text or "")).replace("/", "_").replace("\\", "_")
+    return clean[:cap].strip(" ._")
+
+
+def image_info(data: bytes) -> tuple[str, int, int]:
+    import io
+
+    from PIL import Image
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            fmt, (width, height) = str(im.format or ""), im.size
+            im.verify()
+    except Exception:
+        raise RoomError("файл не открывается как картинка") from None
+    ext = _IMAGE_FORMAT_EXT.get(fmt)
+    if not ext:
+        raise RoomError(f"картинки формата {fmt or '?'} в комнате не хранятся")
+    return ext, width, height
+
+
+def find_source(room: Path, source: str) -> str:
+    if not source:
+        return ""
+    with _lock:
+        for rel, entry in _load_index(room)["files"].items():
+            if (entry or {}).get("source") == source and (room / rel).is_file():
+                return rel
+    return ""
+
+
+def _image_name(room: Path, rel, stem: str, ext: str) -> str:
+    rel_n = norm_rel(rel)
+    folder = (not rel_n or str(rel).strip().replace("\\", "/").endswith("/")
+              or resolve(room, rel_n)[0].is_dir())
+    if folder:
+        base = f"{rel_n}/{stem}" if rel_n else stem
+    else:
+        base, given = rel_n, Path(rel_n).suffix
+        if given.lower() in (*IMAGE_EXTS, ".avif"):
+            base = rel_n[:-len(given)]
+            if given.lower() == ".jpeg" and ext == ".jpg":
+                ext = given
+    for n in range(1, 1000):
+        name = norm_rel(f"{base}{ext}" if n == 1 else f"{base} ({n}){ext}")
+        if not resolve(room, name)[0].exists():
+            return name
+    raise RoomError(f"картинок с именем «{base}» уже слишком много — назови иначе")
+
+
+def save_image(room: Path, rel, data: bytes, *, stem: str = "картинка",
+               source: str = "") -> Change:
+    if len(data) > MAX_IMAGE_BYTES:
+        raise RoomError(f"картинка слишком большая ({_size_text(len(data))}, максимум "
+                        f"{_size_text(MAX_IMAGE_BYTES)})")
+    ext, _, _ = image_info(data)
+    with _lock:
+        rel_n = _image_name(room, rel, safe_stem(stem) or "картинка", ext)
+        target, _ = resolve(room, rel_n)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        resolve(room, rel_n)
+        tmp = target.with_name(target.name + ".tmp~")
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, target)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            raise
+        index = _load_index(room)
+        new_hash = file_hash(target)
+        index["files"][rel_n] = {"hash": new_hash, "at": time.time(), "origin": "web",
+                                 "source": str(source or "")}
+        return _record(room, index, "create", rel_n, OWNER_SELF, hash=new_hash)
 
 
 def edit_file(room: Path, rel, old: str, new: str, *, replace_all: bool = False,

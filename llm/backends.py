@@ -172,6 +172,7 @@ class LLMBackend(ABC):
     draw_round_context: bool = False
     reads_web_pages: bool = False
     has_room: bool = False
+    has_library: bool = False
     self_wake: bool = False
     archetype_hint: bool = False
     aftereffect_outlasts_note: bool = False
@@ -184,6 +185,8 @@ class LLMBackend(ABC):
     length_creep_guard: bool = True
     look_in_tail: bool = False
     service_tokens: tuple = ()
+    prolog_own_message: bool = False
+    tool_nudges: bool = True
 
     def static_guidance(self, *, char_name: str = "", char_gender: str = "") -> str:
         return ""
@@ -719,9 +722,11 @@ class GemmaCloudBackend(GemmaBackend):
     tool_rounds = 16
     final_reply_keeps_tools = True
     has_room = True
+    has_library = True
     room_unread_hint = True
     service_tokens = ("<eos>", "<bos>", "<turn|>", "<|turn>", "<end_of_turn>",
                       "<start_of_turn>")
+    prolog_own_message = True
     self_wake = True
 
     def thinking_kwargs(self, enable: bool) -> dict:
@@ -741,8 +746,10 @@ class DeepSeekBackend(GemmaCloudBackend):
     tool_rounds = 8
     final_reply_keeps_tools = False
     has_room = False
+    has_library = False
     room_unread_hint = False
     service_tokens = ()
+    prolog_own_message = False
     self_wake = False
 
     def sampling_params(self, *, thinking: bool = True,
@@ -763,6 +770,7 @@ class KimiBackend(DeepSeekBackend):
     final_reply_keeps_tools = True
     merged_reflection = True
     has_room = True
+    has_library = True
     self_wake = True
     archetype_hint = True
     design_texts = "kimi"
@@ -797,10 +805,23 @@ class DeepSeekProBackend(KimiBackend):
     aftereffect_outlasts_note = False
 
 
+class SmallBackend(DeepSeekBackend):
+    name = "small"
+
+
+class StrongBackend(KimiBackend):
+    name = "strong"
+    archetype_hint = False
+    design_texts = ""
+    aftereffect_outlasts_note = False
+    tool_nudges = False
+
+
 _FAMILIES = {"qwen": QwenBackend, "gemma": GemmaBackend,
              "gemma-cloud": GemmaCloudBackend, "deepseek": DeepSeekBackend,
              "kimi": KimiBackend, "hy4": Hy4Backend,
-             "deepseek-pro": DeepSeekProBackend}
+             "deepseek-pro": DeepSeekProBackend,
+             "small": SmallBackend, "strong": StrongBackend}
 
 
 def get_backend(family: str) -> LLMBackend:

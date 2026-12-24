@@ -104,6 +104,53 @@ def _corner_pixels(rgb: np.ndarray) -> np.ndarray:
     return np.concatenate([tl, tr], axis=0)
 
 
+def _label_components(mask: np.ndarray) -> tuple[np.ndarray, int]:
+    h, w = mask.shape
+    edges = np.diff(np.pad(mask.astype(np.int8), ((0, 0), (1, 1))), axis=1)
+    rows, starts = np.nonzero(edges == 1)
+    ends = np.nonzero(edges == -1)[1]
+    labels = np.zeros(h * w, dtype=np.int32)
+    if len(rows) == 0:
+        return labels.reshape(h, w), 0
+    parent = list(range(len(rows)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    first = np.searchsorted(rows, np.arange(h + 1)).tolist()
+    s, e = starts.tolist(), ends.tolist()
+    for y in range(1, h):
+        up, up_end, cur, cur_end = first[y - 1], first[y], first[y], first[y + 1]
+        while up < up_end and cur < cur_end:
+            if s[cur] <= e[up] and s[up] <= e[cur]:
+                a, b = find(up), find(cur)
+                parent[max(a, b)] = min(a, b)
+            if e[up] < e[cur]:
+                up += 1
+            else:
+                cur += 1
+    roots = np.array([find(i) for i in range(len(parent))])
+    numbers = np.unique(roots, return_inverse=True)[1].reshape(-1) + 1
+    size = ends - starts
+    shift = np.repeat(rows * w + starts - np.concatenate(([0], np.cumsum(size)[:-1])), size)
+    labels[shift + np.arange(int(size.sum()))] = np.repeat(numbers, size)
+    return labels.reshape(h, w), int(numbers.max())
+
+
+def _dilate(mask: np.ndarray, steps: int) -> np.ndarray:
+    out = mask.copy()
+    for _ in range(steps):
+        prev = out.copy()
+        out[1:] |= prev[:-1]
+        out[:-1] |= prev[1:]
+        out[:, 1:] |= prev[:, :-1]
+        out[:, :-1] |= prev[:, 1:]
+    return out
+
+
 def remove_background_pockets(rgb: np.ndarray, alpha: np.ndarray, *,
                               key_tol: float = POCKET_KEY_TOL,
                               mean_tol: float = POCKET_MEAN_TOL,
@@ -111,15 +158,13 @@ def remove_background_pockets(rgb: np.ndarray, alpha: np.ndarray, *,
                               max_frac: float = POCKET_MAX_FRAC,
                               min_area: int = POCKET_MIN_AREA,
                               ring: int = POCKET_RING) -> np.ndarray:
-    from scipy import ndimage
-
     corners = _corner_pixels(rgb).astype(np.float32)
     if float(corners.std(axis=0).mean()) > POCKET_BG_FLAT_STD:
         return alpha
     rgbf = rgb.astype(np.float32)
     bg = np.median(corners, axis=0)
     dist = np.sqrt(((rgbf - bg) ** 2).sum(axis=-1))
-    labels, n = ndimage.label(dist < key_tol, structure=np.ones((3, 3), dtype=int))
+    labels, n = _label_components(dist < key_tol)
     if n == 0:
         return alpha
     h, w = dist.shape
@@ -144,7 +189,7 @@ def remove_background_pockets(rgb: np.ndarray, alpha: np.ndarray, *,
         return alpha
     cut = pockets.astype(np.float32)
     if ring > 0:
-        halo = ndimage.binary_dilation(pockets, iterations=ring) & ~pockets
+        halo = _dilate(pockets, ring) & ~pockets
         keep = np.clip((dist[halo] - 6.0) / 20.0, 0.0, 1.0)
         cut[halo] = 1.0 - keep
     out = alpha.astype(np.float32) * (1.0 - cut)

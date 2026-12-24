@@ -275,6 +275,7 @@ _BLOB_NONCE_LEN = 12
 _BLOB_TAG_LEN = 16
 _AAD_BLOB_PREFIX = b"maid-blob-v1:"
 _AAD_GALLERY_INDEX = b"maid-gallery-index-v1"
+_AAD_SHOWN_MEDIA = b"maid-shown-media-v1"
 
 
 def is_sealed_blob(data: bytes) -> bool:
@@ -315,11 +316,23 @@ def seal_gallery_index(items: list, dek: bytes) -> dict:
     return _seal_fields({"items": list(items)}, dek, _AAD_GALLERY_INDEX)
 
 
+def seal_shown_media(items: list, dek: bytes) -> dict:
+    return _seal_fields({"items": list(items)}, dek, _AAD_SHOWN_MEDIA)
+
+
+def open_shown_media(data, dek: bytes | None) -> list:
+    return _open_items(data, dek, _AAD_SHOWN_MEDIA, "журнал показанного запечатан")
+
+
 def open_gallery_index(data, dek: bytes | None) -> list:
+    return _open_items(data, dek, _AAD_GALLERY_INDEX, "индекс галереи запечатан")
+
+
+def _open_items(data, dek: bytes | None, aad: bytes, sealed: str) -> list:
     if isinstance(data, list):
         return data
     if isinstance(data, dict) and isinstance(data.get("c"), str):
         if dek is None:
-            raise SealedDataError("индекс галереи запечатан, ключ не предоставлен")
-        return list(_open_fields(data, dek, _AAD_GALLERY_INDEX).get("items") or [])
+            raise SealedDataError(f"{sealed}, ключ не предоставлен")
+        return list(_open_fields(data, dek, aad).get("items") or [])
     return []

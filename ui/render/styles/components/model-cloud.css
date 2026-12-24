@@ -1,0 +1,66 @@
+.model-cloud-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: var(--chat-settings-model-cloud-summary-padding);
+  border: var(--chat-settings-model-cloud-summary-border);
+  border-radius: var(--chat-settings-model-cloud-summary-border-radius);
+  background: var(--chat-settings-model-cloud-summary-background);
+  color: var(--chat-settings-model-cloud-summary-font-color);
+  font-family: var(--chat-settings-model-cloud-summary-font);
+}
+.model-cloud-summary-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.model-cloud-summary-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--chat-settings-model-cloud-summary-name-font-size);
+  font-weight: var(--chat-settings-model-cloud-summary-name-font-weight);
+}
+.model-cloud-summary-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--chat-settings-model-cloud-summary-meta-font-size);
+  line-height: var(--chat-settings-model-cloud-summary-meta-line-height);
+  opacity: var(--chat-settings-model-cloud-summary-meta-opacity);
+}
+.model-cloud-summary-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.model-cloud-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.model-cloud-effort {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+.model-cloud-effort-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.model-cloud-effort-caption {
+  font-family: var(--chat-settings-model-cloud-effort-caption-font);
+  font-size: var(--chat-settings-model-cloud-effort-caption-font-size);
+  color: var(--chat-settings-model-cloud-effort-caption-font-color);
+  opacity: var(--chat-settings-model-cloud-effort-caption-opacity);
+}
+
+.model-cloud-privacy { margin-top: 12px; }

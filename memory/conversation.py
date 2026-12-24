@@ -17,15 +17,20 @@ def estimate_tokens(content) -> int:
     return max(1, len(str(content)) // 3)
 
 
-def tail_by_tokens(messages: list[dict], budget: int, min_keep: int = 2) -> list[dict]:
+def tail_by_tokens(messages: list[dict], budget: int, min_keep: int = 2,
+                   room=None) -> list[dict]:
     out: list[dict] = []
     total = 0
+    real = 0.0
     for m in reversed(messages or []):
         t = estimate_tokens(m.get("content", ""))
-        if len(out) >= min_keep and total + t > budget:
+        r = room.cost(m.get("content") or "") if room is not None else 0.0
+        if len(out) >= min_keep and (total + t > budget
+                                     or (room is not None and real + r > room.tokens)):
             break
         out.append(m)
         total += t
+        real += r
     out.reverse()
     return out
 
@@ -39,6 +44,7 @@ class ConversationHistory:
         self.messages: list[dict] = []
         self.session_log: list[dict] = []
         self.forms = None
+        self.room = None
 
     def _plain(self, content):
         if self.forms is None or not content:
@@ -64,6 +70,11 @@ class ConversationHistory:
         while total > self.max_tokens and len(self.messages) > self.MIN_KEEP:
             total -= estimate_tokens(self.messages[0].get("content", ""))
             self.messages.pop(0)
+        room = self.room(total) if self.room is not None else None
+        if room is not None:
+            real = room.total(self.messages)
+            while real > room.tokens and len(self.messages) > self.MIN_KEEP:
+                real -= room.cost(self.messages.pop(0).get("content") or "")
 
     def add_message(self, msg: dict):
         if msg.get("content") is None:
@@ -80,6 +91,14 @@ class ConversationHistory:
 
     def window_tokens(self) -> int:
         return sum(estimate_tokens(m.get("content", "")) for m in self.messages)
+
+    def window_budget(self) -> int:
+        total = self.window_tokens()
+        room = self.room(total) if self.room is not None else None
+        real = room.total(self.messages) if room is not None else 0.0
+        if real <= 0:
+            return self.max_tokens
+        return min(self.max_tokens, int(total * room.tokens / real))
 
     def get_messages(self) -> list[dict]:
         return list(self.messages)

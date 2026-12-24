@@ -9,7 +9,7 @@ from persona.character import CURRENT_GENERATION, Character, registry_number
 from persona.evolution import CharacterIdentity
 from persona.maid_archive import (
     CHARACTER_EXTS, FEATURE_MEMORY_ENCRYPTION, FormatVersionTooNewError,
-    MaidArchive, MaidArchiveError, UnsupportedFeatureError,
+    MaidArchive, MaidArchiveError, SHOWN_MEDIA_ENTRY, UnsupportedFeatureError,
     UI_LIST_AVATAR_ENTRY, UI_THEME_DARK_ENTRY, UI_THEME_ENTRY,
     character_ext, find_character_file, iter_character_files,
 )
@@ -386,7 +386,8 @@ class CharacterStore:
     def _write_crypto_block(self, archive: MaidArchive, keyslots: list[dict]) -> None:
         archive.manifest[self._CRYPTO_MANIFEST_KEY] = {
             "v": crypto.CRYPTO_VERSION,
-            "sealed": ["memory.jsonl", "identity.json", "gallery/*"],
+            "sealed": ["memory.jsonl", "identity.json", "gallery/*",
+                       SHOWN_MEDIA_ENTRY],
             "keyslots": keyslots,
         }
         archive.manifest["memory_encrypted"] = True
@@ -470,6 +471,8 @@ class CharacterStore:
         if n:
             print(f"[store] {character_id}: галерея "
                   f"{'запечатана' if dek_out else 'распечатана'} ({n} entries)")
+        from persona import shown_media
+        shown_media.reseal(archive, dek_in=dek_in, dek_out=dek_out)
         archive.save(app_version=self.app_version)
         self._write_shadow(character_id, records)
 
@@ -641,6 +644,12 @@ class CharacterStore:
                           f"разблокировке ({n} entries)")
             except Exception as e:
                 print(f"[store] {character_id}: галерея не запечатана: {e}")
+        try:
+            from persona import shown_media
+            if shown_media.settle(archive, dek):
+                archive.save(app_version=self.app_version)
+        except Exception as e:
+            print(f"[store] {character_id}: журнал показанного не приведён: {e}")
 
         self._archives[character_id] = archive
         self._memory_records[character_id] = memory_records
@@ -889,6 +898,7 @@ class CharacterStore:
             a.write_json("identity.json",
                          crypto.seal_identity(data, dek) if dek else data)
             a.write_jsonl("memory.jsonl", [])
+            a.delete_entry(SHOWN_MEDIA_ENTRY)
             a.manifest["is_pristine"] = False
             a.manifest["applied_migrations"].append({
                 "from": 1,

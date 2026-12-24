@@ -1,16 +1,4 @@
 {
-  "_meta": {
-    "purpose": "Per-tag метаданные сверх канон-имени (tag_map.json): zone (мин. уровень кадра) + labels (метки для стиль-директив exclude) + rating (nsfw; sfw = отсутствие поля). Расширяемо: добавляй ключи к тегу.",
-    "zones": [
-      "face",
-      "head_shoulders",
-      "upper_body",
-      "cowboy",
-      "full"
-    ],
-    "rule": "тег виден если framing_level >= zone; без zone = face. labels — cross-cutting метки (exclude: ['label:X']). rating='nsfw' прячется при max_rating=sfw; без поля = sfw.",
-    "generated_by": "scripts/build_tag_attributes.py (бутстрап; правится поштучно)"
-  },
   "tags": {
     "abs": {
       "zone": "cowboy"

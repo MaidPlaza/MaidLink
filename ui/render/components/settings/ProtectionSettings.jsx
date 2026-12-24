@@ -95,7 +95,7 @@ export default function ProtectionSettings({ open = false }) {
                 <button className="settings-protection-button" onClick={() => setMode('change')}>
                   Сменить пароль
                 </button>
-                <button className="settings-protection-button is-secondary" onClick={() => setMode('off')}>
+                <button className="settings-protection-button settings-secondary-button" onClick={() => setMode('off')}>
                   Снять
                 </button>
               </>
@@ -107,7 +107,7 @@ export default function ProtectionSettings({ open = false }) {
           </div>
         )}
         {mode !== null && (
-          <button className="settings-protection-button is-cancel" onClick={reset}>
+          <button className="settings-protection-button settings-secondary-button" onClick={reset}>
             Отмена
           </button>
         )}

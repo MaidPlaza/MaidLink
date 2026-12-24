@@ -33,6 +33,10 @@ _STATE: dict[str, tuple[str, type]] = {
     "llm.cloud_model": ("llm.cloud_model", str),
     "llm.cloud_family": ("llm.cloud_family", str),
     "llm.cloud_vision": ("llm.cloud_vision", str),
+    "llm.cloud_service_thinking": ("llm.cloud_service_thinking", str),
+    "llm.cloud_effort_session": ("llm.cloud_effort_session", str),
+    "llm.cloud_effort_reflection": ("llm.cloud_effort_reflection", str),
+    "llm.cloud_effort_other": ("llm.cloud_effort_other", str),
     "llm.cloud_endpoints": ("llm.cloud_endpoints", list),
     "llm.cloud_key_host": ("llm.cloud_key_host", str),
 }

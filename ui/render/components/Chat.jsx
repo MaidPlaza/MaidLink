@@ -9,17 +9,21 @@ import ChatSettings from './settings/ChatSettings'
 import CharacterWardrobe from './CharacterWardrobe'
 import CharacterInformation from './CharacterInformation'
 import ContextModelSettings from './ContextModelSettings.jsx'
+import AddonsPage from './AddonsPage'
 import ShaderTextLayer from '../shaders/text_shaders/ShaderTextLayer'
 import { parseMarkup } from '@/lib/markup'
 import { wrapCodeBlocks, splitCodeBlocks } from '@/lib/codeBlocks'
 import { GESTURE_EVENT, gestureChipText, insertAtCaret, deleteTokenAt, jumpOverToken } from '@/lib/gestures'
 import { editorFacade, hasRawToken, insertPlainText, renderedWidth, serializeNode } from '@/lib/richInput'
-import markupConfig from '@/electron/configs/markup.json'
+import { addonReplyText, markupRules, useAddonUi, refreshAddonUi } from '@/lib/addonUi'
+import { AddonDialog } from './AddonPanels'
+import { useWidgets } from '@/lib/widgets'
+import { playVideo } from '@/lib/baseWidgets'
 import { api } from '@/lib/api'
 import { useSetting } from '@/lib/settings'
 import { useCapability } from '@/lib/capabilities'
 import { sounds } from '@/lib/sounds'
-import { gachaBadgeColors, gachaButtonSvg, profileBlockTopSvg, frameAsBlockMiddle, frameAsBlockBottom } from '@/lib/gachaButton'
+import { addonsButtonSvg, gachaBadgeColors, gachaButtonSvg, profileBlockTopSvg, frameAsBlockMiddle } from '@/lib/gachaButton'
 import GachaHowTo from './GachaHowTo'
 import UsageGuide from './UsageGuide'
 import GachaRevealCard, { isGachaRevealed } from './GachaRevealCard'
@@ -149,8 +153,6 @@ function fmtStats(s) {
   return p.join(' · ')
 }
 
-const MARKUP_RULES = markupConfig.rules || []
-
 function GestureHandIcon() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -173,7 +175,7 @@ function renderRich(text) {
 }
 
 function renderInline(text) {
-  const segs = parseMarkup(text, MARKUP_RULES)
+  const segs = parseMarkup(text, markupRules())
   if (segs.length === 1 && !segs[0].rule) return text
   return segs.map((seg, i) =>
     seg.rule?.gesture
@@ -181,7 +183,7 @@ function renderInline(text) {
       : seg.rule?.action
       ? <span key={i} className="action-fx">{seg.text}</span>
       : seg.rule
-      ? <span key={i} className="rich-fx" data-effect={seg.rule.effect || undefined} style={{ '--fx-color': seg.rule.color, fontWeight: seg.rule.weight || undefined, fontStyle: seg.rule.italic ? 'italic' : undefined }}>{seg.text}</span>
+      ? <span key={i} className="rich-fx" data-effect={seg.rule.effect || undefined} style={{ '--fx-color': seg.rule.color, fontWeight: seg.rule.weight || undefined, fontStyle: seg.rule.italic ? 'italic' : undefined, fontFamily: seg.rule.fontFamily || undefined }}>{seg.text}</span>
       : <React.Fragment key={i}>{seg.text}</React.Fragment>
   )
 }
@@ -315,6 +317,9 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
   useEffect(() => { if (!isGenerating) loadGacha() }, [character?.name, isGenerating, loadGacha])
   useEffect(() => { if (gachaVersion) loadGacha() }, [gachaVersion, loadGacha])
   useEffect(() => { setGachaOpen(false) }, [character?.name])
+  const addonUi = useAddonUi()
+  const widgetAttention = useWidgets().attention
+  useEffect(() => { refreshAddonUi() }, [character?.name])
   useEffect(() => {
     if (!gachaOpen) return
     const onKey = (e) => { if (e.key === 'Escape') setGachaOpen(false) }
@@ -385,10 +390,16 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
   const profileSvg = sidePanelButtonSvg(svgStructure, 'characterInformation')
   const gachaSvg = sidePanelButtonSvg(svgStructure, 'gacha') || gachaButtonSvg(profileSvg)
   const gachaBadge = gachaBadgeColors(profileSvg)
+  const modelSvg = sidePanelButtonSvg(svgStructure, 'contextModel')
+  const addonsSvg = sidePanelButtonSvg(svgStructure, 'addons') || addonsButtonSvg(modelSvg)
   const favKey = (src) => String(src || '').replace(/^https?:\/\/[^/]+/, '').split('?')[0]
   const isFavoritable = (msg) => !!msg.image && !msg.youtubeId && msg.mediaKind !== 'video'
     && (msg.imageGenSeconds != null || /\/media\/generated\//.test(msg.image))
   const [lightbox, setLightbox] = useState(null)
+  function openVideoOnField(videoId) {
+    if (!playVideo(videoId, { autoplay: true })) return
+    if (!expanded) onToggleExpand?.()
+  }
   function openChatImage(msg, el, title) {
     if (!msg.image) return
     const label = [title, msg.time].filter(Boolean).join(' · ')
@@ -429,8 +440,9 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
   const [characterInformationOpen, setCharacterInformationOpen] = useState(false)
   const [contextModelSettingsOpen, setContextModelSettingsOpen] = useState(false)
   const [wardrobeOpen, setWardrobeOpen] = useState(false)
+  const [addonsOpen, setAddonsOpen] = useState(false)
   const [panelSwitch, setPanelSwitch] = useState(false)
-  const chatCollapsed = characterInformationOpen || contextModelSettingsOpen || wardrobeOpen
+  const chatCollapsed = characterInformationOpen || contextModelSettingsOpen || wardrobeOpen || addonsOpen
   const [messagesExpanding, setMessagesExpanding] = useState(false)
   const prevChatCollapsed = useRef(chatCollapsed)
   useLayoutEffect(() => {
@@ -445,6 +457,7 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
     info: [characterInformationOpen, setCharacterInformationOpen],
     context: [contextModelSettingsOpen, setContextModelSettingsOpen],
     wardrobe: [wardrobeOpen, setWardrobeOpen],
+    addons: [addonsOpen, setAddonsOpen],
   }
   function toggleChatPanel(which) {
     clearTimeout(chatPanelTimer.current)
@@ -587,6 +600,7 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
     e.preventDefault()
     dragCounterRef.current = 0
     setIsDragging(false)
+    if (addonsOpen) return
 
     const VALID_EXTS = new Set(visionAvailable ? [...DOC_EXTS, ...IMAGE_EXTS] : DOC_EXTS)
     Array.from(e.dataTransfer.files)
@@ -984,17 +998,25 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
 
   const slashActive = textValue.startsWith('/') && !textValue.includes(' ')
   const slashQuery = textValue.slice(1).toLowerCase()
-  const slashMatches = SLASH_HINTS_ENABLED && slashActive
-    ? SLASH_COMMANDS
-        .map(c => ({ c, idx: c.command.slice(1).toLowerCase().indexOf(slashQuery) }))
+  const addonSlash = addonUi.commands.map(c => ({
+    command: `/${c.name}`,
+    description: `${c.description}${c.usage ? ` ${c.usage}` : ''} — ${c.addon_name}`,
+  }))
+  const addonActions = (addonUi.interactions || []).map(i => ({
+    command: i.title, match: i.title, token: i.token,
+    description: `${i.label} — ${i.addon_name}`,
+  }))
+  const slashMatches = slashActive
+    ? [...(SLASH_HINTS_ENABLED ? SLASH_COMMANDS : []), ...addonSlash, ...addonActions]
+        .map(c => ({ c, idx: (c.match ?? c.command.slice(1)).toLowerCase().indexOf(slashQuery) }))
         .filter(x => x.idx !== -1)
         .sort((a, b) => a.idx - b.idx || a.c.command.length - b.c.command.length)
         .map(x => x.c)
     : []
-  const showSlashMenu = SLASH_HINTS_ENABLED && slashMatches.length > 0 && !slashDismissed
+  const showSlashMenu = slashMatches.length > 0 && !slashDismissed
 
   function selectSlashCommand(item) {
-    setTextValue(item.command + ' ')
+    setTextValue((item.token || item.command) + ' ')
     setSlashDismissed(true)
     setSlashIndex(0)
     requestAnimationFrame(() => {
@@ -1101,7 +1123,7 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
   const view = messages.map((m) => ({
     key: m.id,
     role: m.role,
-    text: m.content,
+    text: m.role === 'character' ? addonReplyText(m.content) : m.content,
     time: fmtTime(m.timestamp),
     image: m.image,
     fileName: m.fileName,
@@ -1111,6 +1133,9 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
     mediaKind: m.mediaKind,
     youtubeId: m.youtubeId,
     id_mood: m.id_mood ?? 0,
+    addonName: m.addonName,
+    addonCommand: m.addonCommand,
+    addonError: m.addonError,
     reason: m.reason,
     summary: m.summary,
     mood: m.mood,
@@ -1390,6 +1415,19 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
                         </div>
                       )
                     }
+                    if (msg.role === 'addon_reply') {
+                      return (
+                        <div key={msg.key} className="chat-message chat-message--addon-reply">
+                          <div className={`chat-addon-reply${msg.addonError ? ' is-error' : ''}`}>
+                            <div className="chat-addon-reply-head">
+                              <span className="chat-addon-reply-name">🧩 {msg.addonName}</span>
+                              {msg.addonCommand && <span className="chat-addon-reply-command">/{msg.addonCommand}</span>}
+                            </div>
+                            {msg.text && <div className="chat-addon-reply-text">{msg.text}</div>}
+                          </div>
+                        </div>
+                      )
+                    }
                     if (msg.role === 'system') {
                       return (
                         <div key={msg.key} className="chat-message chat-message--system">
@@ -1472,7 +1510,7 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
                     }
                     const meta = [showTime ? msg.time : '', showStats ? fmtStats(msg.stats) : ''].filter(Boolean).join(' · ')
                     return (
-                      <div key={msg.key} className={`chat-message chat-message--ai${msg.youtubeId ? ' chat-message--video' : ''}`}>
+                      <div key={msg.key} className="chat-message chat-message--ai">
                         <div className="chat-message-ai-avatar-wrap no-select">
 
                           <div className="chat-message-ai-avatar">
@@ -1487,16 +1525,20 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
                         </div>
 
                         {(msg.image || msg.youtubeId)?
-                          <div className={`chat-message-ai-col${msg.youtubeId ? ' chat-message-ai-col--video' : ''}`}>
-                            <div className={`chat-message-ai-bubble-picture${msg.youtubeId ? ' chat-message-ai-bubble-picture--video' : ''}`}>
+                          <div className="chat-message-ai-col">
+                            <div className="chat-message-ai-bubble-picture">
                               {msg.youtubeId
-                                ? <iframe
-                                    className="chat-message-video-embed"
-                                    src={`https://www.youtube-nocookie.com/embed/${msg.youtubeId}`}
-                                    title="YouTube"
-                                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                                    allowFullScreen
-                                  />
+                                ? <button type="button" className="chat-video-card"
+                                    title="Открыть в проигрывателе на поле виджетов"
+                                    onClick={() => openVideoOnField(msg.youtubeId)}>
+                                    <img className="chat-video-card-thumb" alt="" draggable={false}
+                                      src={`https://i.ytimg.com/vi/${msg.youtubeId}/mqdefault.jpg`}
+                                      onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} />
+                                    <span className="chat-video-card-play" aria-hidden="true">
+                                      <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
+                                    </span>
+                                    <span className="chat-video-card-label">Открыть в проигрывателе</span>
+                                  </button>
                                 : msg.mediaKind === 'video'
                                 ? <video className={`chat-message-image${msg.text ? ' chat-message-image--captioned' : ''}`} src={msg.image} controls loop
                                     onLoadedData={() => messagesContentRef.current?.scrollTo({ top: messagesContentRef.current.scrollHeight })} />
@@ -1563,6 +1605,8 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
 
             <div className="chat-messages-fade-top" />
             <div className={`chat-messages-fade-bottom${canScrollDown ? ' chat-messages-fade-bottom--visible' : ''}`} />
+
+            <AddonDialog dialog={addonUi.dialog} />
             
           </div>
           
@@ -1590,6 +1634,10 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
               :
               ""
               }
+          </div>
+
+          <div className={`chat-addons-container${addonsOpen ? ' is-open' : ''}${panelSwitch ? ' is-switch' : ''}`}>
+              {addonsOpen ? <AddonsPage /> : ''}
           </div>
 
           <UsageGuide ready={usageGuideReady} name={character?.name} />
@@ -1714,12 +1762,20 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
                 <button
                   className={`chat-controls-button chat-controls-button-settings-toggle${controlsOpen ? ' chat-controls-button--selected' : ''}`}
                   onClick={toggleSettings}
+                  title="Настройки"
                   dangerouslySetInnerHTML={{ __html: sidePanelButtonSvg(svgStructure, 'toggle') }}
                 />
                 <button
                   className={`chat-controls-button chat-controls-button-context-model-toggle${contextModelSettingsOpen ? ' chat-controls-button--selected' : ''}`}
                   onClick={() => toggleChatPanel('context')}
-                  dangerouslySetInnerHTML={{ __html: frameAsBlockBottom(sidePanelButtonSvg(svgStructure, 'contextModel')) }}
+                  title="Настройки модели"
+                  dangerouslySetInnerHTML={{ __html: modelSvg }}
+                />
+                <button
+                  className={`chat-controls-button chat-controls-button-addons-toggle${addonsOpen ? ' chat-controls-button--selected' : ''}`}
+                  onClick={() => toggleChatPanel('addons')}
+                  title="Аддоны"
+                  dangerouslySetInnerHTML={{ __html: addonsSvg }}
                 />
 
 
@@ -1734,7 +1790,7 @@ export default function Chat({ onClose, onToggleExpand, onToggleExpandAvatar, ex
                   dangerouslySetInnerHTML={{ __html: sidePanelButtonSvg(svgStructure, 'avatarToggle') }}
                 />
                 <button
-                className={`chat-controls-button-expand${hasCharacter ? '' : ' chat-controls-button--disabled'}`}
+                className={`chat-controls-button-expand${hasCharacter ? '' : ' chat-controls-button--disabled'}${widgetAttention && !expanded ? ' chat-controls-button-expand--attention' : ''}`}
                 onClick={onToggleExpand}
                 disabled={!hasCharacter}
                 title={hasCharacter ? undefined : 'Сначала выбери персонажа'}

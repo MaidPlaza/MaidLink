@@ -73,11 +73,11 @@ registerSettings([
     options: REASONING_MODE_OPTIONS },
 ]);
 registerSettings([
-  { id: "llm.vram_free_mib", section: "Видеопамять", home: "context-model", label: "Оставлять свободной после загрузки, МиБ", type: "range", default: "1024", min: 0, max: 4096, step: 256, persist: "backend", sectionOrder: 3.5 },
+  { id: "llm.vram_free_mib", section: "Модель", home: "context-model", label: "Оставлять свободной после загрузки, МиБ", type: "range", default: "1024", min: 0, max: 4096, step: 256, persist: "backend", sectionOrder: 3, order: 2, hidden: true },
 ]);
 
 registerSettings([
-  { id: "addons.manager", section: "Аддоны", label: "Аддоны", type: "custom", component: AddonsSettings, sectionOrder: 7 },
+  { id: "addons.manager", section: "Аддоны", home: "addons", label: "Аддоны", type: "custom", component: AddonsSettings, sectionOrder: 7 },
 ]);
 registerSettings([
   { id: "drawing.max_rating", section: "NSFW (18+)", label: "Откровенный контент", type: "custom", component: NsfwContent, persist: "backend", addon: "nsfw", sectionOrder: 8 },

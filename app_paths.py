@@ -50,6 +50,21 @@ ASSETS_ROOT: Path = _compute_assets_root()
 PROJECT_ROOT: Path = _compute_data_root(ASSETS_ROOT)
 
 
+def app_version() -> str:
+    env = os.environ.get("MAIDLINK_APP_VERSION", "").strip()
+    if env:
+        return env[:40]
+    if getattr(sys, "frozen", False):
+        return ""
+    try:
+        import json
+        data = json.loads((Path(__file__).resolve().parent / "package.json")
+                          .read_text(encoding="utf-8"))
+        return str(data.get("version") or "")[:40]
+    except (OSError, ValueError):
+        return ""
+
+
 def content_base(root: "Path | str | None" = None) -> Path:
     base = Path(root) if root is not None else ASSETS_ROOT
     grouped = base / "content"

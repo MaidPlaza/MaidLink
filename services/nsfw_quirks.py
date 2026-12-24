@@ -95,14 +95,7 @@ def _parse(raw: dict) -> "Quirk | None":
 
 def _dirs(project_root: Path, *, enabled_only: bool = True) -> list[Path]:
     from services import addons
-    if enabled_only:
-        return addons.content_dirs(project_root, CONTENT_KEY)
-    out: list[Path] = []
-    for a in addons.discover(project_root):
-        rel = a.content.get(CONTENT_KEY)
-        if rel and a.root is not None and (a.root / rel).exists():
-            out.append(a.root / rel)
-    return out
+    return addons.content_dirs(project_root, CONTENT_KEY, enabled_only=enabled_only)
 
 
 _CACHE: dict[tuple, dict] = {}

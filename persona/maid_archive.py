@@ -66,6 +66,8 @@ UI_LIST_AVATAR_ENTRY = "ui/list_avatar.png"
 GALLERY_PREFIX = "gallery/"
 GALLERY_INDEX_ENTRY = "gallery/index.json"
 
+SHOWN_MEDIA_ENTRY = "shown_media.json"
+
 _STORED_EXTS = (".png", ".webp", ".jpg", ".jpeg")
 
 CHARACTER_LORE_ENTRY = "lore/entries.yaml"
@@ -340,8 +342,9 @@ class MaidArchive:
                 "архив открыт частично (peek) — сохранять нельзя: в памяти не "
                 "все entries, запись потеряла бы остальные")
 
+        entries = dict(self._entries)
         entries_meta: dict = {}
-        for name, data in self._entries.items():
+        for name, data in entries.items():
             if name == "manifest.json":
                 continue
             entries_meta[name] = {
@@ -364,7 +367,7 @@ class MaidArchive:
             try:
                 zip_bytes = maid_container.write_zip_bytes(
                     [("manifest.json", manifest_bytes, zipfile.ZIP_DEFLATED)]
-                    + [(name, self._entries[name],
+                    + [(name, entries[name],
                         zipfile.ZIP_STORED if name.lower().endswith(_STORED_EXTS)
                         else zipfile.ZIP_DEFLATED)
                        for name in sorted(entries_meta.keys())])

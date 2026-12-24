@@ -104,7 +104,7 @@ export default function RoomSettings() {
               <button className="settings-protection-button" disabled={busy} onClick={emptyTrash}>
                 {busy ? 'Стираю…' : 'Стереть'}
               </button>
-              <button className="settings-protection-button is-cancel" disabled={busy}
+              <button className="settings-protection-button settings-secondary-button" disabled={busy}
                       onClick={() => setConfirmTrash(false)}>
                 Отмена
               </button>

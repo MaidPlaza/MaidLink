@@ -1,9 +1,17 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { api, ChatSocket, type ChatStats, type GachaItem, type ModelLifecycleState,
          type RoomApproval, type RoomChange, type RoomDecision } from "@/lib/api";
-import { bindCommandSender } from "@/lib/commandBus";
+import { bindCommandSender, bindMessageSender } from "@/lib/commandBus";
+import { askField } from "@/lib/widgetArrange";
+import { reportWidgetField } from "@/lib/widgetReport";
+import { playVideo, refreshBaseWidgets, setBaseWidgets } from "@/lib/baseWidgets";
+import { widgetsNow } from "@/lib/widgets";
 import { resolveUrl } from "@/lib/url";
 import { sounds } from "@/lib/sounds";
+import {
+  handleAddonAsks, onAddonNoticeLocal, openAddonPanel, playAddonSound, setAddonPanel,
+} from "@/lib/addonUi";
+import { refreshAddons } from "@/lib/addons";
 import moodList from "@/electron/configs/moodList.json";
 
 const MOOD_ID_BY_NAME = new Map<string, number>(
@@ -15,8 +23,11 @@ const MOOD_ID_BY_NAME = new Map<string, number>(
 export interface ChatMessage {
   id: string;
   role: "user" | "character" | "system" | "divider" | "reminder_card" | "gacha_card"
-    | "permission_card" | "room_card" | "room_change";
+    | "permission_card" | "room_card" | "room_change" | "addon_reply";
   content: string;
+  addonName?: string;
+  addonCommand?: string;
+  addonError?: boolean;
   timestamp: Date;
   thinking?: string;
   stats?: ChatStats;
@@ -111,9 +122,20 @@ export function useChat() {
     return `msg-${messageIdRef.current}`;
   };
 
+  useEffect(() => onAddonNoticeLocal((name, text) => {
+    setMessages((prev) => [
+      ...prev,
+      { id: nextId(), role: "system", content: `🧩 ${name}: ${text}`, timestamp: new Date() },
+    ]);
+  }), []);
+
   useEffect(() => {
     const socket = new ChatSocket({
-      onConnect: () => setIsConnected(true),
+      onConnect: () => {
+        setIsConnected(true);
+        reportWidgetField(true);
+        void refreshBaseWidgets();
+      },
       onDisconnect: () => setIsConnected(false),
 
       onThinking: (text) => {
@@ -307,6 +329,7 @@ export function useChat() {
       onAppStatus: (text) => setAppStatus(text || ''),
 
       onVideoEmbed: (videoId, _url) => {
+        playVideo(videoId, { autoplay: widgetsNow().fieldOpen });
         setMessages((prev) => [
           ...prev,
           {
@@ -382,11 +405,61 @@ export function useChat() {
               : m));
       },
       onRoomChange: (change) => {
+        void refreshBaseWidgets();
         setMessages((prev) => [
           ...prev,
           { id: nextId(), role: "room_change", content: change.path,
             timestamp: new Date(), roomChange: change },
         ]);
+      },
+      onAddonNotice: (_addonId, name, text) => {
+        setMessages((prev) => [
+          ...prev,
+          { id: nextId(), role: "system", content: `🧩 ${name}: ${text}`, timestamp: new Date() },
+        ]);
+      },
+      onAddonPanel: (addonId, name, panel, open) => {
+        setAddonPanel(addonId, name, panel);
+        if (open) openAddonPanel(addonId);
+      },
+      onAddonSound: (addonId, src) => playAddonSound(addonId, src),
+      onBaseWidgets: (state, open) => setBaseWidgets(state, open),
+      onWidgetLayout: askField,
+      onUserScreen: (text, parts) => {
+        setMessages((prev) => {
+          const idx: number[] = [];
+          for (let i = prev.length - 1; i >= 0 && idx.length < parts; i--) {
+            if (prev[i].role === "user") idx.push(i);
+          }
+          if (!idx.length) return prev;
+          const keep = idx[0];
+          const drop = new Set(idx.slice(1));
+          return prev
+            .map((m, i) => (i === keep ? { ...m, content: text } : m))
+            .filter((_m, i) => !drop.has(i));
+        });
+      },
+      onAddonCommand: (msg) => {
+        if (msg.reply || msg.error || !(msg.dialog || msg.import || msg.export)) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: nextId(), role: "addon_reply", content: msg.reply || "",
+              addonName: msg.name, addonCommand: msg.command, addonError: !!msg.error,
+              timestamp: new Date(),
+            },
+          ]);
+        }
+        void handleAddonAsks(msg.addon_id, msg.name, msg);
+      },
+      onAddonsChanged: (_addonId, reason) => {
+        void refreshAddons(1);
+        if (reason) {
+          setMessages((prev) => [
+            ...prev,
+            { id: nextId(), role: "system", content: `🧩 ${reason}`, timestamp: new Date() },
+          ]);
+        }
       },
 
       onPersonaStatus: (state, reason) => {
@@ -441,7 +514,7 @@ export function useChat() {
   }, []);
 
   const sendMessage = useCallback(
-    (text: string, image?: string, file?: { name: string }) => {
+    (text: string, image?: string, file?: { name: string }, origin?: "app") => {
       if ((!text.trim() && !image && !file) || !socketRef.current?.connected) return;
 
       setMessages((prev) => [
@@ -458,10 +531,15 @@ export function useChat() {
 
       setIsGenerating(true);
       setCurrentThinking(null);
-      socketRef.current.send(text, image);
+      socketRef.current.send(text, image, origin);
     },
     [],
   );
+
+  useEffect(() => {
+    bindMessageSender((text) => sendMessage(text));
+    return () => bindMessageSender(null);
+  }, [sendMessage]);
 
   const postFileMessage = useCallback((name: string) => {
     setMessages((prev) => [
@@ -538,7 +616,8 @@ export function useChat() {
           : m
       )
     );
-    sendMessage(allow ? `Разрешаю запросы на ${host}.` : `Не разрешаю запросы на ${host}.`);
+    sendMessage(allow ? `Разрешаю запросы на ${host}.` : `Не разрешаю запросы на ${host}.`,
+                undefined, undefined, "app");
   }, [sendMessage]);
 
   const answerRoomCard = useCallback(async (id: string, decision: RoomDecision) => {

@@ -6,6 +6,7 @@ export const OTHER = '__other__'
 export const LONG_LIST = 12
 
 const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase()
+const NO_EFFORT = { session: '', reflection: '', other: '' }
 
 function isLocalAddress(base) {
   let h = ''
@@ -25,12 +26,15 @@ export function useCloudForm(info, { active = true } = {}) {
   const [query, setQuery] = useState('')
   const [profile, setProfile] = useState('')
   const [vision, setVision] = useState('')
+  const [think, setThink] = useState('')
+  const [effort, setEffort] = useState(NO_EFFORT)
   const [list, setList] = useState(null)
   const [listBusy, setListBusy] = useState(false)
   const [listNote, setListNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const [warning, setWarning] = useState('')
+  const [auto, setAuto] = useState(null)
   const listReq = useRef(0)
 
   const endpoint = endpointBase === NEW
@@ -57,10 +61,21 @@ export function useCloudForm(info, { active = true } = {}) {
     setQuery('')
     setProfile(choice?.profile || '')
     setVision(choice?.vision || '')
+    setThink(choice?.service_thinking || '')
+    setEffort({ ...NO_EFFORT, ...(choice?.effort || {}) })
     setList(null)
     setListBusy(false)
     setListNote('')
     clearNotes()
+  }
+
+  function seed() {
+    const own = info.base ? info.endpoints.find((e) => same(e.base, info.base)) : null
+    const e = own || (info.base ? null : info.endpoints[0]) || null
+    setBase(e ? '' : (info.base || ''))
+    applyEndpoint(e, e && !own ? e
+      : { model: info.model_id || '', profile: info.profile || '', vision: info.vision || '',
+          service_thinking: info.service_thinking || '', effort: info.effort })
   }
 
   const seeded = useRef(null)
@@ -69,12 +84,12 @@ export function useCloudForm(info, { active = true } = {}) {
     const sig = `${info.base || ''}|${info.model_id || ''}`
     if (seeded.current === sig) return
     seeded.current = sig
-    const own = info.base ? info.endpoints.find((e) => same(e.base, info.base)) : null
-    const e = own || (info.base ? null : info.endpoints[0]) || null
-    setBase(e ? '' : (info.base || ''))
-    applyEndpoint(e, e && !own ? e
-      : { model: info.model_id || '', profile: info.profile || '', vision: info.vision || '' })
+    seed()
   }, [info])
+
+  function reset() {
+    if (info && Array.isArray(info.endpoints)) seed()
+  }
 
   const bases = endpoints.map((e) => e.base).join('\n')
   useEffect(() => {
@@ -116,6 +131,18 @@ export function useCloudForm(info, { active = true } = {}) {
     loadList()
   }, [active, endpoint?.base, ready])
 
+  const askedModel = model.trim()
+  useEffect(() => {
+    if (!active || !askedModel) { setAuto(null); return }
+    let stale = false
+    const t = setTimeout(() => {
+      api.cloudProfile(askedModel, effectiveBase)
+        .then((r) => { if (!stale) setAuto(r?.auto || null) })
+        .catch(() => { if (!stale) setAuto(null) })
+    }, 200)
+    return () => { stale = true; clearTimeout(t) }
+  }, [active, askedModel, effectiveBase])
+
   function pickModel(id) {
     clearNotes()
     if (id === OTHER) { setTyping(true); return }
@@ -124,15 +151,17 @@ export function useCloudForm(info, { active = true } = {}) {
     setModel(id)
     setProfile('')
     setVision('')
+    setThink('')
+    setEffort(NO_EFFORT)
   }
 
-  async function submit() {
+  async function submit(extra) {
     if (busy) return null
     setBusy(true)
     clearNotes()
     const r = await api.cloudConnect({
       base: effectiveBase, model: model.trim(), key: key.trim() || undefined,
-      profile, vision,
+      profile, vision, service_thinking: think, effort, ...(extra || {}),
     }).catch(() => null)
     setBusy(false)
     if (!r?.ok) {
@@ -176,10 +205,11 @@ export function useCloudForm(info, { active = true } = {}) {
     model, selected: manual ? '' : (listed || ''), pickModel, manual,
     typeModel: (v) => { setModel(v); clearNotes() },
     query, setQuery,
-    profile, setProfile, vision, setVision,
-    profiles: info?.profiles || [],
+    profile, setProfile, vision, setVision, think, setThink,
+    effort, setEffortOf: (group, value) => setEffort((prev) => ({ ...prev, [group]: value })),
+    profiles: info?.profiles || [], auto,
     effectiveBase, effectiveModel: model.trim(),
     canSubmit: !busy && !!effectiveBase && !!model.trim() && hasKey,
-    busy, error, warning, submit, forget,
+    busy, error, warning, submit, forget, reset,
   }
 }

@@ -185,6 +185,11 @@ class GenerationStats:
         )
 
 
+SERVICE_REASONING_HEADROOM = 2048
+
+EFFORT_ZONE_KEY = "_effort_zone"
+
+
 class LlamaClient:
     def __init__(self, config: LLMConfig):
         self.config = config
@@ -224,16 +229,47 @@ class LlamaClient:
         return self._auth()
 
     def _wire(self, body: dict) -> dict:
+        effort_zone = "session"
+        if EFFORT_ZONE_KEY in body:
+            body = dict(body)
+            effort_zone = body.pop(EFFORT_ZONE_KEY) or "session"
         if cloud.is_remote(self.config):
             out = dict(body)
             out["model"] = self.config.remote_model
             if isinstance(out.get("messages"), list):
-                out["messages"] = cloud.strict_messages(
-                    out["messages"], images=bool(getattr(self.config, "remote_vision", False)))
+                from services.image_privacy import clean_messages
+                out["messages"] = clean_messages(cloud.strict_messages(
+                    out["messages"], images=bool(getattr(self.config, "remote_vision", False))))
             if out.get("reasoning_effort") not in (None, "none"):
-                out["reasoning_effort"] = self.config.remote_reasoning_effort or "low"
+                out["reasoning_effort"] = self._reasoning_effort(effort_zone)
             body = out
         return self._user_forms_body(body)
+
+    addon_mask = None
+
+    def _outgoing(self, data: dict):
+        mask = None
+        provider = getattr(self, "addon_mask", None)
+        if provider is not None and cloud.is_remote(self.config):
+            mask = provider(data.get(EFFORT_ZONE_KEY) or "session")
+        req = dict(self._wire(data))
+        return (req if mask is None else mask.request(req)), mask
+
+    def mask_room(self, estimate: int, *, zone: str = "session", worst: bool = False):
+        provider = getattr(self, "addon_mask", None)
+        window = int(getattr(self.config, "remote_window", 0) or 0)
+        if provider is None or not window or not cloud.is_remote(self.config):
+            return None
+        from services import addon_mask as _am
+        ratio = _am.RATIO_WORST if worst else _am.RATIO
+        tokens = max(_am.MIN_ROOM, window - _am.RESERVE)
+        if _am.fits_anyway(estimate, tokens, ratio):
+            return None
+        try:
+            mask = provider(zone)
+        except _am.MaskError:
+            return None
+        return None if mask is None else _am.Room(tuple(a for a, _ in mask.pairs), tokens, ratio)
 
     def _user_gender(self):
         gender = "female"
@@ -328,6 +364,39 @@ class LlamaClient:
                 break
         return not is_simple_message(user_text)
 
+    def _service_thinking(self, thinking: bool, max_tokens: int) -> tuple[bool, int]:
+        mode = self._service_mode()
+        if mode == "on" and not thinking:
+            return True, max_tokens + SERVICE_REASONING_HEADROOM
+        if mode == "off" and thinking:
+            return False, max_tokens
+        return thinking, max_tokens
+
+    def _reasoning_effort(self, group: str) -> str:
+        cfg = self.config
+        chosen = str(getattr(cfg, f"cloud_effort_{group}", "") or "")
+        if chosen in ("low", "medium", "high"):
+            return chosen
+        return getattr(cfg, "remote_reasoning_effort", "") or "low"
+
+    def _service_mode(self) -> str:
+        cfg = getattr(self, "config", None)
+        if cfg is None or not cloud.is_remote(cfg):
+            return ""
+        mode = str(getattr(cfg, "cloud_service_thinking", "") or "")
+        return mode if mode in ("on", "off") else ""
+
+    def service_body(self, body: dict) -> dict:
+        if not self._service_mode():
+            return body
+        from services import addon_zone as _zone
+        want = str(body.get("reasoning_effort") or "none") != "none"
+        think, limit = self._service_thinking(want, int(body.get("max_tokens") or 0))
+        out = dict(body, max_tokens=limit)
+        out.update(self.backend.thinking_kwargs(enable=think))
+        out[EFFORT_ZONE_KEY] = _zone.current()
+        return out
+
     def live_thinking(self, want: bool = True) -> bool:
         if not want or self.fast_live_rounds:
             return False
@@ -355,7 +424,7 @@ class LlamaClient:
         return result
 
     def _post_once(self, data: dict, timeout: float = 600.0) -> dict:
-        req = dict(self._wire(data))
+        req, _mask = self._outgoing(data)
         req["stream"] = True
         req["stream_options"] = {"include_usage": True}
         _sent = self._usage_print(req)
@@ -406,6 +475,8 @@ class LlamaClient:
                     if ch.get("finish_reason"):
                         finish_reason = ch["finish_reason"]
                     delta = ch.get("delta") or {}
+                    if _mask is not None:
+                        delta = _mask.delta(delta)
                     if delta.get("reasoning_content"):
                         reasoning_parts.append(delta["reasoning_content"])
                     for tf in delta.get("tool_calls") or []:
@@ -440,6 +511,9 @@ class LlamaClient:
             message["reasoning_content"] = "".join(reasoning_parts)
         if tool_frags:
             message["tool_calls"] = [tool_frags[i] for i in sorted(tool_frags)]
+        if _mask is not None:
+            message = _mask.message(message)
+            _mask.report()
         if _sent is not None:
             _sent["dur"] = round(took, 1)
         self._note_usage(usage, _sent)
@@ -472,7 +546,7 @@ class LlamaClient:
                 pass
 
     def _post_stream_events(self, data: dict, timeout: float = 600.0):
-        req = dict(self._wire(data))
+        req, _mask = self._outgoing(data)
         req["stream"] = True
         req["stream_options"] = {"include_usage": True}
         _sent = self._usage_print(req)
@@ -548,6 +622,8 @@ class LlamaClient:
                 if ch.get("finish_reason"):
                     finish_reason = ch["finish_reason"]
                 delta = ch.get("delta") or {}
+                if _mask is not None:
+                    delta = _mask.delta(delta)
                 if not (delta.get("content") or delta.get("reasoning_content")
                         or delta.get("tool_calls")):
                     _diag["empty_deltas"] += 1
@@ -605,6 +681,9 @@ class LlamaClient:
             message["reasoning_content"] = "".join(reasoning_parts)
         if tool_frags:
             message["tool_calls"] = [tool_frags[i] for i in sorted(tool_frags)]
+        if _mask is not None:
+            message = _mask.message(message)
+            _mask.report()
         if _sent is not None:
             _sent["dur"] = _diag["elapsed_s"]
         self._note_usage(usage, _sent)
@@ -615,7 +694,7 @@ class LlamaClient:
         })
 
     def _build_messages(self, messages: list[dict], system: str | None = None) -> list[dict]:
-        full = [{k: v for k, v in m.items() if k != "mood"} for m in messages]
+        full = [{k: v for k, v in m.items() if k not in ("mood", "input")} for m in messages]
         merged: list[dict] = []
         for m in full:
             prev = merged[-1] if merged else None
@@ -686,6 +765,38 @@ class LlamaClient:
 
 
     activity_observer = None
+    addon_pipe = None
+
+    def _zone_pipe(self, zone: str):
+        cb = getattr(self, "addon_pipe", None)
+        if cb is None:
+            return None
+        try:
+            return cb(zone)
+        except Exception as e:
+            print(f"[addons] конвейер зоны {zone} не собран: {type(e).__name__}: {e}")
+            return None
+
+    def _zone_request(self, zone: str, messages, system):
+        pipe = self._zone_pipe(zone)
+        if pipe is not None and pipe.ctx_hooks:
+            try:
+                messages, system, _ = pipe.context(messages, system, "")
+            except Exception as e:
+                print(f"[addons] хук context ({zone}): {type(e).__name__}: {e}")
+        return pipe, messages, system
+
+    @staticmethod
+    def _zone_answer(pipe, zone: str, text):
+        if pipe is None or zone == "session" or not isinstance(text, str) or not text:
+            return text
+        try:
+            out = pipe.text(text)
+            pipe.report()
+            return out
+        except Exception as e:
+            print(f"[addons] ответ ({zone}): {type(e).__name__}: {e}")
+            return text
 
     def _begin_activity(self, label: str) -> None:
         self._call_label = label
@@ -714,7 +825,7 @@ class LlamaClient:
     def chat_with_tools(self, messages, system=None, tools=None, tool_handler=None,
                         max_tool_rounds=None, char_name="", char_gender="",
                         deferred_pending=None, verbose_style=False, tail="",
-                        single_turn=False, on_mood_header=None):
+                        single_turn=False, on_mood_header=None, output=None):
         single = bool(single_turn
                       and getattr(self.backend, "single_request_turn", False))
         self.last_mood_header = None
@@ -725,12 +836,17 @@ class LlamaClient:
         try:
             gen = self._chat_with_tools_impl(
                 messages, system, tools, tool_handler, max_tool_rounds, char_name,
-                char_gender, deferred_pending, verbose_style, tail, single)
+                char_gender, deferred_pending, verbose_style, tail, single, output)
             if single:
                 gen = self._without_mood_headers(gen, on_mood_header)
             yield from gen
         finally:
             self._end_activity()
+            if output is not None:
+                try:
+                    output.report()
+                except Exception as e:
+                    print(f"[addons] журнал фильтра не записан: {e}")
 
     def _without_mood_headers(self, gen, on_header):
         from persona.mood_inline import HeaderStream
@@ -757,11 +873,15 @@ class LlamaClient:
             self.last_mood_header = hs.header
 
     def chat(self, messages, system=None, thinking=True, label="", max_tokens=8192,
-             live_turn=False, lang_guard=True):
+             live_turn=False, lang_guard=True, addon_zone=None):
+        from services import addon_zone as _zone
+        zone = addon_zone or _zone.current()
         self._begin_activity(label or "chat")
         try:
-            return self._chat_impl(messages, system, thinking, label, max_tokens,
-                                   live_turn, lang_guard)
+            pipe, messages, system = self._zone_request(zone, messages, system)
+            text = self._chat_impl(messages, system, thinking, label, max_tokens,
+                                   live_turn, lang_guard, effort_zone=zone)
+            return self._zone_answer(pipe, zone, text)
         finally:
             self._end_activity()
 
@@ -787,10 +907,11 @@ class LlamaClient:
         }
         request_body.update(self.backend.thinking_kwargs(enable=_think))
 
+        _req, _mask = self._outgoing(request_body)
         with httpx.stream(
             "POST",
             self._chat_url(),
-            json=self._wire(request_body),
+            json=_req,
             timeout=600.0,
             headers=self._chat_auth(),
         ) as response:
@@ -805,6 +926,8 @@ class LlamaClient:
                 try:
                     chunk = json.loads(data)
                     delta = chunk["choices"][0].get("delta", {})
+                    if _mask is not None:
+                        delta = _mask.delta(delta)
                     reasoning_token = delta.get("reasoning_content", "")
                     if reasoning_token:
                         reasoning_parts.append(reasoning_token)
@@ -819,6 +942,8 @@ class LlamaClient:
                 except json.JSONDecodeError:
                     continue
 
+            if _mask is not None:
+                _mask.report()
             if reasoning_parts:
                 self.last_reasoning = "".join(reasoning_parts)
                 if self.debug_thinking:
@@ -843,8 +968,14 @@ class LlamaClient:
         verbose_style: bool = False,
         tail: str = "",
         single_turn: bool = False,
+        output=None,
     ) -> Generator[str, None, None]:
         self._call_label = "main chat"
+        if output is not None and getattr(output, "ctx_hooks", None):
+            try:
+                messages, system, tail = output.context(messages, system, tail)
+            except Exception as e:
+                print(f"[addons] хук context: {type(e).__name__}: {e}")
         full_messages = self._build_messages(messages, system)
         start_time = time.perf_counter()
         _think = self._thinking_on(messages)
@@ -869,6 +1000,7 @@ class LlamaClient:
         self._tool_images = []
         self.tool_images_this_turn = 0
         self.tool_round = 0
+        self.turn_no = getattr(self, "turn_no", 0) + 1
         self.cancel_requested = False
         _silence_retried = False
         _prolog_given: set[str] = set()
@@ -891,12 +1023,24 @@ class LlamaClient:
                 request_body["tools"] = tools
                 self._log_request_fingerprint(request_body)
                 result = None
+                _sf = output.stream() if output is not None else None
+                if _sf is not None:
+                    _sf.counts = output.counts
                 for _ev, _payload in self._post_stream_events(request_body):
                     if _ev == "token":
                         _streamed_this_round += 1
-                        yield _payload
+                        if _sf is None:
+                            yield _payload
+                        else:
+                            _shown_part = _sf.feed(_payload)
+                            if _shown_part:
+                                yield _shown_part
                     else:
                         result = _payload
+                if _sf is not None:
+                    _shown_part = _sf.flush()
+                    if _shown_part:
+                        yield _shown_part
             else:
                 result = self._post(request_body)
 
@@ -916,6 +1060,13 @@ class LlamaClient:
             msg = result["choices"][0]["message"]
             content = msg.get("content", "")
             reasoning = msg.get("reasoning_content", "")
+            _shown = content
+            _extra_calls: list[dict] = []
+            _rewritten = False
+            if output is not None:
+                content, reasoning, _shown, _extra_calls, _rewritten = self._apply_output(
+                    output, msg, content or "", reasoning or "", tools,
+                    streamed=bool(_streamed_this_round))
 
             if reasoning:
                 self.last_reasoning = reasoning
@@ -934,6 +1085,11 @@ class LlamaClient:
                     if tool_calls:
                         print(f"[LLM] Tool calls found in reasoning (rescued)")
                         content = ""
+            if _extra_calls:
+                tool_calls = list(tool_calls or []) + [
+                    {"id": f"abtc_{self.tool_round}_{k}", "name": c["name"],
+                     "arguments": c["args"]}
+                    for k, c in enumerate(_extra_calls)]
 
             if not tool_calls and not native:
                 has_broken = self.backend.has_broken_tool_call(content, reasoning)
@@ -951,6 +1107,10 @@ class LlamaClient:
                 elapsed = time.perf_counter() - start_time
                 tokens = result.get("usage", {}).get("completion_tokens", 0)
                 if native and _streamed_this_round:
+                    if _rewritten:
+                        yield STREAM_RESET
+                        if content:
+                            yield content
                     self.last_stats = self._mk_stats(
                         result, tokens, elapsed,
                         getattr(self, "_last_stream_ttft", None) or elapsed)
@@ -996,7 +1156,7 @@ class LlamaClient:
                         yield STREAM_RESET
                     return
                 if _streamed_this_round:
-                    if prolog != (content or "").strip():
+                    if prolog != (_shown or "").strip():
                         yield STREAM_RESET
                         if prolog:
                             yield prolog
@@ -1009,7 +1169,7 @@ class LlamaClient:
                     _prolog_given.update(
                         self.DEFERRED_PREP_TOOLS[tc["name"]] for tc in tool_calls
                         if tc["name"] in self.DEFERRED_PREP_TOOLS)
-                _raw = (content or "").strip()
+                _raw = (_shown or "").strip()
                 if _deferred_round or not _ctx_content:
                     yield STREAM_RESET
                 elif _ctx_content != _raw:
@@ -1023,7 +1183,7 @@ class LlamaClient:
             return
         yield from self._finalize_after_rounds(full_messages, tools, tool_handler,
                                                native, _seen_calls, start_time, _think,
-                                               deferred_pending)
+                                               deferred_pending, output)
 
     DEFERRED_ACTION_TOOLS = frozenset({"draw", "change_outfit"})
 
@@ -1056,6 +1216,29 @@ class LlamaClient:
             return src[:close + len("</tool_call>")]
         return src
 
+    REPEAT_RESETS = (
+        (frozenset({"search_images", "search_anime_art", "open_anime_art",
+                    "search_shown"}),
+         frozenset({"show_image", "view_image", "save_image"}),
+         lambda a: "number" in a),
+        (frozenset({"web_search", "search_shown"}),
+         frozenset({"play_video", "open_url"}), lambda a: "number" in a),
+        (frozenset({"show_image", "open_anime_art", "view_image"}),
+         frozenset({"save_image"}), lambda a: not (a.get("id") or a.get("number"))),
+        (frozenset({"delete_file"}), frozenset({"save_image"}), lambda a: True),
+        (frozenset({"save_image", "write_file", "edit_file", "delete_file"}),
+         frozenset({"list_files", "read_file"}), lambda a: True),
+        (frozenset({"update_counter", "show_room_image", "show_note", "write_note",
+                    "set_timer", "play_video"}),
+         frozenset({"arrange_widgets"}), lambda a: True),
+        (frozenset({"arrange_widgets"}), frozenset({"arrange_widgets"}), lambda a: not a),
+    )
+
+    def _forget_repeats(self, seen: set, name: str) -> None:
+        for after, whose, matches in self.REPEAT_RESETS:
+            if name in after:
+                seen -= {k for k in seen if k[0] in whose and matches(json.loads(k[1]))}
+
     def _dispatch_tool_round(self, full_messages, tool_calls, content, native,
                              tool_handler, seen, reasoning=""):
         print(f"[LLM] Tool calls detected: {[tc['name'] for tc in tool_calls]}")
@@ -1074,6 +1257,9 @@ class LlamaClient:
                         "tool_calls": _native_tcs}
             if reasoning and not _deferred:
                 asst_msg["reasoning_content"] = reasoning
+            if asst_msg["content"] and getattr(self.backend, "prolog_own_message", False):
+                full_messages.append({k: v for k, v in asst_msg.items() if k != "tool_calls"})
+                asst_msg = {"role": "assistant", "content": None, "tool_calls": _native_tcs}
             full_messages.append(asst_msg)
         else:
             full_messages.append({"role": "assistant", "content": content})
@@ -1092,6 +1278,7 @@ class LlamaClient:
                                "⟪Господину⟫ или вызови ДРУГОЙ инструмент (например draw, если "
                                f"{_gpick(_cg, 'собиралась', 'собирался')} рисовать).")
             else:
+                self._forget_repeats(seen, tc["name"])
                 seen.add(key)
                 tool_result = tool_handler(tc["name"], tc["arguments"])
                 from persona.gender import user_forms_for as _user_forms_for
@@ -1138,12 +1325,13 @@ class LlamaClient:
             + [{"type": "text", "text": note}])})
 
     def _finalize_after_rounds(self, full_messages, tools, tool_handler, native, seen,
-                               start_time, think, deferred_pending=None):
+                               start_time, think, deferred_pending=None, output=None):
         if not (tools and tool_handler):
-            yield from self.chat_stream(full_messages, think=think)
+            yield from self._piped_stream(self.chat_stream(full_messages, think=think), output)
             return
         if native and getattr(self.backend, "final_reply_keeps_tools", False):
-            yield from self._finalize_keeping_tools(full_messages, tools, start_time, think)
+            yield from self._finalize_keeping_tools(full_messages, tools, start_time, think,
+                                                    output)
             return
         body = {"messages": full_messages, "max_tokens": 8192, **self._sampling_params(think)}
         body.update(self.backend.thinking_kwargs(enable=think))
@@ -1165,6 +1353,8 @@ class LlamaClient:
             _deferred = any(c["name"] in self.DEFERRED_ACTION_TOOLS for c in calls)
             if _deferred and (deferred_pending is None or deferred_pending()):
                 clean = self._precall_prolog(content, None)
+                if output is not None and clean:
+                    clean = output.text(clean)
                 elapsed = time.perf_counter() - start_time
                 self.last_stats = self._mk_stats(
                     result, result.get("usage", {}).get("completion_tokens", 0),
@@ -1179,11 +1369,14 @@ class LlamaClient:
         clean = self.backend.strip_tool_calls(content)
         if not clean:
             print("[LLM] финал пуст — повтор без thinking/инструментов")
-            result = self._post({"messages": full_messages, "max_tokens": 2048,
-                                 **self._sampling_params(False),
-                                 **self.backend.thinking_kwargs(enable=False)})
+            _fb_think, _fb_max = self._service_thinking(False, 2048)
+            result = self._post({"messages": full_messages, "max_tokens": _fb_max,
+                                 **self._sampling_params(_fb_think),
+                                 **self.backend.thinking_kwargs(enable=_fb_think)})
             content = result["choices"][0]["message"].get("content", "") or ""
             clean = self.backend.strip_tool_calls(content)
+        if output is not None and clean:
+            clean = output.text(clean)
         elapsed = time.perf_counter() - start_time
         self.last_stats = self._mk_stats(
             result, result.get("usage", {}).get("completion_tokens", 0),
@@ -1197,7 +1390,7 @@ class LlamaClient:
         "сделать и что осталось. Не обещай сделать что-то «сейчас»: продолжить "
         "можно в следующей реплике.]")
 
-    def _finalize_keeping_tools(self, full_messages, tools, start_time, think):
+    def _finalize_keeping_tools(self, full_messages, tools, start_time, think, output=None):
         full_messages.append({"role": "user", "content": self.ROUNDS_EXHAUSTED_NOTE})
         result = self._post({"messages": full_messages, "max_tokens": 8192,
                              **self._sampling_params(think),
@@ -1207,17 +1400,95 @@ class LlamaClient:
         clean = self.backend.strip_tool_calls(content)
         if not clean:
             print("[LLM] финал пуст — повтор без thinking/инструментов")
-            result = self._post({"messages": full_messages, "max_tokens": 2048,
-                                 **self._sampling_params(False),
-                                 **self.backend.thinking_kwargs(enable=False)})
+            _fb_think, _fb_max = self._service_thinking(False, 2048)
+            result = self._post({"messages": full_messages, "max_tokens": _fb_max,
+                                 **self._sampling_params(_fb_think),
+                                 **self.backend.thinking_kwargs(enable=_fb_think)})
             content = result["choices"][0]["message"].get("content", "") or ""
             clean = self.backend.strip_tool_calls(content)
+        if output is not None and clean:
+            clean = output.text(clean)
         elapsed = time.perf_counter() - start_time
         self.last_stats = self._mk_stats(
             result, result.get("usage", {}).get("completion_tokens", 0),
             elapsed, elapsed)
         if clean:
             yield clean
+
+    def _apply_output(self, output, msg: dict, content: str, reasoning: str, tools,
+                      *, streamed: bool):
+        raw = content
+        precall = getattr(self, "_last_stream_precall_len", None) if streamed else None
+        if output.filter is not None:
+            content = output.filter.apply(raw) if streamed else output.filter_text(raw)
+            reasoning = output.filter.apply(reasoning) if reasoning else reasoning
+            if precall is not None:
+                precall = len(output.filter.apply(raw[:precall]))
+        shown = content if streamed else ""
+        extra: list[dict] = []
+        rewritten = False
+        if output.has_hooks:
+            names = {(t.get("function") or {}).get("name") for t in (tools or [])}
+            native_calls = []
+            for tc in msg.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                args = raw = fn.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args or "{}")
+                    except ValueError:
+                        args = {}
+                else:
+                    raw = json.dumps(args or {}, ensure_ascii=False)
+                native_calls.append({"name": fn.get("name"),
+                                     "arguments": args if isinstance(args, dict) else {},
+                                     "raw": raw or ""})
+            hook_in = content[:precall] if precall is not None else content
+            new, extra = output.round(hook_in, tools={n for n in names if n},
+                                      calls=native_calls, filtered=True)
+            for i, args in (output.edits or {}).items():
+                fn = (msg.get("tool_calls") or [])[i].get("function") or {}
+                fn["arguments"] = json.dumps(args, ensure_ascii=False)
+            if new != hook_in:
+                content = new
+                rewritten = True
+                if precall is not None:
+                    precall = len(new)
+        if streamed:
+            self._last_stream_precall_len = precall
+        msg["content"] = content
+        if reasoning and "reasoning_content" in msg:
+            msg["reasoning_content"] = reasoning
+        return content, reasoning, shown, extra, rewritten
+
+    def _piped_stream(self, gen, output):
+        if output is None:
+            yield from gen
+            return
+        sf = output.stream()
+        if sf is not None:
+            sf.counts = output.counts
+        shown: list[str] = []
+        for tok in gen:
+            if not isinstance(tok, str):
+                yield tok
+                continue
+            part = sf.feed(tok) if sf is not None else tok
+            if part:
+                shown.append(part)
+                yield part
+        if sf is not None:
+            part = sf.flush()
+            if part:
+                shown.append(part)
+                yield part
+        if output.has_hooks:
+            full = "".join(shown)
+            new, _ = output.round(full, tools=set(), final=True, filtered=True)
+            if new != full:
+                yield STREAM_RESET
+                if new:
+                    yield new
 
     def _chat_impl(
         self,
@@ -1228,9 +1499,11 @@ class LlamaClient:
         max_tokens: int = 8192,
         live_turn: bool = False,
         lang_guard: bool = True,
+        effort_zone: str = "other",
     ) -> str:
         if thinking and self.fast_post_session and not live_turn:
             thinking = False
+        thinking, max_tokens = self._service_thinking(thinking, max_tokens)
 
         self._call_label = label or "chat"
         if label and system and lang_guard:
@@ -1261,6 +1534,7 @@ class LlamaClient:
         data = {
             "messages": full_messages,
             "max_tokens": max_tokens,
+            EFFORT_ZONE_KEY: effort_zone,
         }
 
         data.update(self.backend.sampling_params(thinking=thinking))
@@ -1298,18 +1572,22 @@ class LlamaClient:
         max_tokens: int = 2048,
         label: str = "",
     ) -> str:
+        from services import addon_zone as _zone
+        zone = _zone.current()
+        pipe, messages, system = self._zone_request(zone, messages, system)
         full_messages = self._build_messages(messages, system)
         if self.prompt_observer is not None:
             try:
                 self.prompt_observer(label, system or "", list(messages))
             except Exception as exc:
                 print(f"[LLM] prompt_observer raised: {exc}")
-        data = {"messages": full_messages, "max_tokens": max_tokens}
+        thinking, max_tokens = self._service_thinking(thinking, max_tokens)
+        data = {"messages": full_messages, "max_tokens": max_tokens, EFFORT_ZONE_KEY: zone}
         data.update(self.backend.sampling_params(deterministic_temp=temperature))
         data.update(self.backend.thinking_kwargs(enable=thinking))
         result = self._post(data)
         content = result["choices"][0]["message"].get("content", "")
-        return self.backend.strip_tool_calls(content)
+        return self._zone_answer(pipe, zone, self.backend.strip_tool_calls(content))
 
     def embed(self, text: str) -> list[float]:
         out = self.embed_batch([text])

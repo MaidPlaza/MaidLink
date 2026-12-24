@@ -258,7 +258,7 @@ app.on("ready", async () => {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       env: { ...process.env, MAIDLINK_PORT: "8001", MAIDLINK_HOST: "127.0.0.1",
-             MAIDLINK_API_TOKEN: API_TOKEN },
+             MAIDLINK_API_TOKEN: API_TOKEN, MAIDLINK_APP_VERSION: app.getVersion() },
     });
   } else {
     console.log("[backend] dev: rvc_env python -m uvicorn");
@@ -274,7 +274,8 @@ app.on("ready", async () => {
       {
         cwd: ROOT,
         stdio: ["pipe", "pipe", "pipe"],
-        env: { ...process.env, PYTHONIOENCODING: "utf-8", MAIDLINK_API_TOKEN: API_TOKEN },
+        env: { ...process.env, PYTHONIOENCODING: "utf-8", MAIDLINK_API_TOKEN: API_TOKEN,
+               MAIDLINK_APP_VERSION: app.getVersion() },
       }
     );
   }
@@ -519,6 +520,7 @@ app.on("ready", async () => {
     const r = await dialog.showOpenDialog(mainWindow, { ...spec, properties: ["openFile"] });
     return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
   });
+  require("./addon_files").registerAddonFiles({ ipcMain, dialog, app, getWindow: () => mainWindow });
 
   const viewerWindows = new Map();
   ipcMain.handle("open-image-viewer", (_event, payload) => {

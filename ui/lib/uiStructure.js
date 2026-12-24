@@ -114,6 +114,7 @@ const SIDE_PANEL_BUTTON = {
   contextModel: ['SidePanelButtonContextModel', null],
   characterInformation: ['SidePanelButtonCharacterInformation', null],
   gacha:        ['SidePanelButtonGacha',        null],
+  addons:       ['SidePanelButtonAddons',       null],
 }
 
 export function sidePanelButtonSvg(structure, name) {

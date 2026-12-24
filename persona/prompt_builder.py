@@ -167,6 +167,10 @@ _TOOL_HINTS = {
             "Для учёта («считай дни, когда…») заведи заметку с понятным "
             "названием и дописывай строку при каждом подходящем случае — "
             "заголовки заметок ты всегда видишь в <твои_заметки>.\n"
+            "Заметку пиши в разметке Markdown («- пункт», «- [ ] дело», "
+            "«## Раздел»). Показать её ⟪Господину⟫ на поле виджетов — "
+            "show_note(title). Если ⟪Господин⟫ хочет править её ⟪сам⟫ — "
+            "общая заметка: write_note(…, shared=true).\n"
             "НЕ путай с напоминаниями (set_reminder — там время) и планами "
             "(plan_event — там дата)."
         ),
@@ -827,12 +831,17 @@ def _memory_tools_block(gender: str, native: bool,
         "    • конкретный арт по номеру поста (⟪собеседник⟫ ⟪назвал⟫ id или ⟪дал⟫ ссылку "
         "danbooru.donmai.us/posts/N) → open_anime_art(id) — сразу в чат, без "
         "поиска;\n"
+        "    • картинка или видео, которые ты уже ⟨показывала⟩ («ту самую», «ещё раз "
+        "ту») → search_shown, затем show_image / play_video по номеру; нужно новое, "
+        "чего ⟪он⟫ ещё не ⟪видел⟫, → сразу search_anime_art (аниме) или web_search: "
+        "показанное там помечено само;\n"
         + ("    • свой снимок → сначала draw_guide() (правила кадра и каталог "
            "тегов), затем draw с тегами по строкам кадра;\n" if draw_tags else
            "    • свой снимок → draw(intent=…);\n") +
         ("    • твоя комната — личная папка на компьютере ⟪собеседника|собеседницы⟫: что в ней "
          "лежит → list_files, прочитать → read_file, своё (рассказ, письмо, длинный "
-         "список) → write_file / edit_file; файл, который ⟪положил⟫ ⟪он⟫, читаешь "
+         "список) → write_file / edit_file, арт с danbooru → save_image(id); файл, "
+         "который ⟪положил⟫ ⟪он⟫, читаешь "
          "свободно, а меняешь только с ⟪его⟫ разрешения. Короткое и личное о ⟪нём⟫ — в "
          "заметки (write_note): они хранятся вместе с тобой, комната — открытая "
          "папка;\n" if room else "") +
@@ -933,6 +942,7 @@ def build_prompt_parts(
     lore_blocks: list[str] | None = None,
     body_block: str | None = None,
     scene_block: str | None = None,
+    addon_blocks: list[str] | None = None,
     speech_guard: bool = False,
     recent_replies: list[str] | None = None,
     single_turn: bool = False,
@@ -1064,6 +1074,8 @@ def build_prompt_parts(
 
         _hint_skip = (("get_time",) if _single else ()) + (
             () if getattr(backend, "reads_web_pages", False) else ("read_url",))
+        if not getattr(backend, "tool_nudges", True):
+            _hint_skip = tuple(t for t in _TOOL_HINTS if t != "read_url")
         hint_texts = (list(_get_tool_hints(
                           query_text, honorific, skip=_hint_skip,
                           user_gender=getattr(character, "user_gender", "male")))
@@ -1179,16 +1191,19 @@ def build_prompt_parts(
                 + "\n</мои_обязательства>"
             )
 
-        note_titles = [r.title for r in getattr(memory, "records", [])
+        note_titles = [f"«{r.title}»"
+                       + (" (общая)" if (r.details or {}).get("_shared") else "")
+                       for r in getattr(memory, "records", [])
                        if r.type == "заметка"]
         if note_titles:
             parts.append(
                 "<твои_заметки>\n"
                 "Твои рабочие заметки (учёт/списки/черновики): "
-                + "; ".join(f"«{t}»" for t in note_titles[:30])
+                + "; ".join(note_titles[:30])
                 + ".\nЕсли реплика касается одной из них (например, ведёшь учёт "
                   "и случилось подходящее) — открой get_details(title) и/или "
-                  "допиши append_note.\n</твои_заметки>"
+                  "допиши append_note. Показать заметку ⟪Господину⟫ — "
+                  "show_note(title).\n</твои_заметки>"
             )
 
         if memory_index and memory_index.strip():
@@ -1563,6 +1578,8 @@ def build_prompt_parts(
         from app_paths import PROJECT_ROOT as _addons_root
         from services import addons as _addons_placed
         _placed = _addons_placed.placed_prompt_fragments(_addons_root)
+        _placed += [_addons_placed.PlacedFragment(place=_addons_placed.PLACE_TAIL_END, text=_b)
+                    for _b in (addon_blocks or ()) if (_b or "").strip()]
         if _placed:
             _addons_placed.report_unplaced(
                 _addons_placed.place_fragments(parts, tail, _placed))

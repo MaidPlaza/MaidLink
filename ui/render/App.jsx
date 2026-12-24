@@ -23,6 +23,9 @@ import { applyCharacterTheme, chipSvg, darkCharacterStructure, standardThemeStru
 import { setThemeWaveActive } from '@/lib/themeWave'
 import { ensureCharacterUi, refreshCharacterUi } from '@/lib/characterUi'
 import { dropCharacterInfo, warmCharacterInfo } from '@/lib/characterInfo'
+import { COMPACT_WIDTH, FIELD_WIDTH, closedBounds, openedBounds, sameBounds } from '@/lib/fieldWindow'
+import { setWidgetCharacter, setWidgetFieldOpen, setWidgetFieldSize, widgetFieldSize } from '@/lib/widgets'
+import { startWidgetReport } from '@/lib/widgetReport'
 
 const CHIP_RETURN_DELAY_MS = 300
 const WAVE_DELAY_MS = 600
@@ -200,65 +203,98 @@ export default function App() {
     playThemeWipe(async () => { await fetchAndApplyTheme(true) })
   }, [darkThemeOn, standardThemeOn])
 
-  function animateWindowWidth(fromWidth, toWidth, durationMs) {
-    const bounds = window.maidlink?.getBounds()
-    if (!bounds) return
+  const windowMove = useRef(null)
+  function windowBounds() {
+    return windowMove.current || window.maidlink?.getBounds() || null
+  }
+  function moveWindow(to, durationMs = 300) {
+    const from = window.maidlink?.getBounds()
+    if (!from) return
+    windowMove.current = null
+    if (sameBounds(from, to)) return
+    if (!durationMs) { window.maidlink.resize(to); return }
+    windowMove.current = to
     const start = performance.now()
     function frame(now) {
-      const t = Math.min((now - start) / durationMs, 1)
+      if (windowMove.current !== to) return
+      const t = Math.min(Math.max(now - start, 0) / durationMs, 1)
       const ease = t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t
-      const w = Math.round(fromWidth + (toWidth - fromWidth) * ease)
-      window.maidlink.resize({ x: bounds.x, y: bounds.y, width: w, height: bounds.height })
+      const at = (k) => Math.round(from[k] + (to[k] - from[k]) * ease)
+      window.maidlink.resize({ x: at('x'), y: at('y'), width: at('width'), height: at('height') })
       if (t < 1) requestAnimationFrame(frame)
+      else windowMove.current = null
     }
     requestAnimationFrame(frame)
   }
 
-  const avatarOpen = expandMode === 'avatar'
+  useEffect(() => {
+    setWidgetCharacter(activeChar?.id)
+    if (activeChar && expanded) fitWindowToField()
+  }, [activeChar?.id])
+  useEffect(() => { setWidgetFieldOpen(dashboardVisible) }, [dashboardVisible])
+  useEffect(() => { startWidgetReport() }, [])
 
-  function growWindow() {
-    const current = window.maidlink?.getBounds()?.width ?? 780
-    animateWindowWidth(current, current + 290, 300)
+  const avatarOpen = expandMode === 'avatar'
+  const avatarOpenRef = useRef(avatarOpen)
+  avatarOpenRef.current = avatarOpen
+  const fieldWindowRef = useRef(null)
+  const fieldTimer = useRef(null)
+  useEffect(() => () => clearTimeout(fieldTimer.current), [])
+
+  function fitWindowToField() {
+    const now = windowBounds()
+    if (!now) return
+    const { availLeft: x, availTop: y, availWidth: width, availHeight: height } = window.screen
+    const area = { x, y, width, height }
+    const from = closedBounds(now, fieldWindowRef.current)
+    let to = now
+    if (!sameBounds(now, area)) {
+      const size = widgetFieldSize() || (expanded ? now : { width: FIELD_WIDTH, height: from.height })
+      const wanted = { width: size.width, height: Math.max(from.height, size.height) }
+      setWidgetFieldSize(wanted)
+      to = openedBounds(from, wanted, area)
+    }
+    fieldWindowRef.current = { from, to }
+    moveWindow(to)
   }
   function shrinkWindow() {
-    const current = window.maidlink?.getBounds()?.width ?? 780
-    if (current > 780) animateWindowWidth(current, 780, 300)
+    const now = windowBounds()
+    if (!now) return
+    moveWindow(closedBounds(now, fieldWindowRef.current, avatarOpenRef.current ? FIELD_WIDTH : COMPACT_WIDTH))
+    fieldWindowRef.current = null
+  }
+  function rememberFieldSize(before) {
+    const now = window.maidlink?.getBounds()
+    if (!now || !expanded) return
+    setWidgetFieldSize(now)
+    fieldWindowRef.current = { from: closedBounds(before, fieldWindowRef.current), to: now }
   }
 
-  function growWindowInstant() {
-    const b = window.maidlink?.getBounds()
-    if (!b) return
-    window.maidlink.resize({ x: b.x, y: b.y, width: b.width + 290, height: b.height })
-  }
-  function shrinkWindowInstant() {
-    const b = window.maidlink?.getBounds()
-    if (!b || b.width <= 780) return
-    window.maidlink.resize({ x: b.x, y: b.y, width: 780, height: b.height })
+  function setWindowWidth(width) {
+    const now = windowBounds()
+    if (now) moveWindow({ ...now, width }, 0)
   }
 
   function handleToggleExpand() {
+    clearTimeout(fieldTimer.current)
     if (!expanded) {
-      if (!avatarOpen) {
-        growWindow()
-        setTimeout(() => setDashboardVisible(true), 300)
-      } else {
-        setDashboardVisible(true)
-      }
+      fitWindowToField()
+      fieldTimer.current = setTimeout(() => setDashboardVisible(true), 300)
       setExpanded(true)
     } else {
       setExpanded(false)
       setDashboardVisible(false)
-      if (!avatarOpen) setTimeout(shrinkWindow, 300)
+      fieldTimer.current = setTimeout(shrinkWindow, 300)
     }
   }
 
   function handleToggleExpandAvatar() {
     if (!avatarOpen) {
-      if (!expanded) growWindowInstant()
+      if (!expanded) setWindowWidth(FIELD_WIDTH)
       setExpandMode('avatar')
     } else {
       setExpandMode('default')
-      if (!expanded) shrinkWindowInstant()
+      if (!expanded) setWindowWidth(COMPACT_WIDTH)
     }
   }
 
@@ -273,14 +309,16 @@ export default function App() {
       window.maidlink.resize({
         x:      dragStart.current.x,
         y:      dragStart.current.y,
-        width:  Math.max(1070, Math.round(dragStart.current.width + dx)),
+        width:  Math.max(FIELD_WIDTH, Math.round(dragStart.current.width + dx)),
         height: dragStart.current.height,
       })
     }
     function onUp() {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+      const { mouseX, ...before } = dragStart.current
       dragStart.current = null
+      rememberFieldSize(before)
     }
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
@@ -443,7 +481,7 @@ export default function App() {
 
       <div className={expanded ? 'resize-handle-right' : 'resize-handle-right-blocked'} onMouseDown={onResizeMouseDown} />
 
-      <ResizeEdges expanded={expanded} />
+      <ResizeEdges expanded={expanded} onResized={rememberFieldSize} />
 
       <DiagonalPattern play={patternPlaying} onComplete={() => setPatternPlaying(false)}/>
 

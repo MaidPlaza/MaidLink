@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from persona import crypto
+from services import addon_zone as _addon_zone
 
 
 @dataclass
@@ -405,7 +406,7 @@ async def _run_reflection(
             }
         _t0 = time.perf_counter()
         try:
-            await loop.run_in_executor(None, fn)
+            await loop.run_in_executor(None, _addon_zone.run_in, "reflection", fn)
         except Exception:
             if main_state.get("vram_pause"):
                 raise VramPaused() from None
@@ -470,7 +471,8 @@ async def _run_reflection(
                     vision_ok=_vision_ok, check_active=check_active)
 
             _t_img = time.perf_counter()
-            _n_img = await loop.run_in_executor(None, _describe_images)
+            _n_img = await loop.run_in_executor(None, _addon_zone.run_in, "reflection",
+                                                _describe_images)
             if _n_img:
                 queue.save()
                 _dt_img = time.perf_counter() - _t_img

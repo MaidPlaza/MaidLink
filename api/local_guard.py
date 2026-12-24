@@ -30,6 +30,8 @@ MEDIA_PATHS = tuple(re.compile(p) for p in (
     r"/api/characters/[^/]+/avatar/[^/]+",
     r"/api/characters/[^/]+/ui/list-avatar",
     r"/api/gallery/[A-Za-z0-9_-]+",
+    r"/api/addons/[a-z0-9_-]+/asset/[A-Za-z0-9_./-]+",
+    r"/api/widgets/base/image",
 ))
 
 _IS_FROZEN = bool(getattr(sys, "frozen", False))

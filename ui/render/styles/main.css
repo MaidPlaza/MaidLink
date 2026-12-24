@@ -7,6 +7,8 @@
 @import './svg.css';
 @import './components/startup-chip-insertion.css';
 @import './components/dashboard.css';
+@import './components/widget-field.css';
+@import './components/base-widgets.css';
 @import './components/character-preview-window.css';
 @import './components/settings.css';
 @import './components/character-select.css';
@@ -17,8 +19,11 @@
 @import './components/character-wardrobe.css';
 @import './components/character-gallery.css';
 @import './components/model-presets.css';
+@import './components/model-source.css';
+@import './components/model-cloud.css';
 
 @import './components/context-model-settings.css';
+@import './components/addons-page.css';
 @import './components/usage-guide.css';
 
 

@@ -47,6 +47,7 @@ class LLMConfig:
     remote_key_env: str = ""
     remote_reasoning_effort: str = "low"
     remote_vision: bool = False
+    remote_window: int = 0
     remote_pricing: dict = field(default_factory=dict)
     cloud_choice: str = ""
     local_model_choice: str = ""
@@ -54,6 +55,10 @@ class LLMConfig:
     cloud_model: str = ""
     cloud_family: str = ""
     cloud_vision: str = ""
+    cloud_service_thinking: str = ""
+    cloud_effort_session: str = ""
+    cloud_effort_reflection: str = ""
+    cloud_effort_other: str = ""
     cloud_endpoints: list = field(default_factory=list)
     cloud_key_host: str = ""
 
@@ -297,6 +302,7 @@ LLM_MODELS["deepseek-cloud"] = {
     "history_messages": 2000,
     "silence_budget_s": 45,
     "remote": {
+        "window": 1_048_576,
         "base": "https://api.deepinfra.com/v1/openai",
         "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
         "key_env": "DEEPINFRA_API_KEY",
@@ -316,6 +322,7 @@ LLM_MODELS["gemma-cloud"] = {
     "history_messages": 2000,
     "silence_budget_s": 45,
     "remote": {
+        "window": 262_144,
         "base": "https://api.deepinfra.com/v1/openai",
         "model": "google/gemma-4-31B-it",
         "key_env": "DEEPINFRA_API_KEY",
@@ -335,6 +342,7 @@ LLM_MODELS["gemma-cloud-turbo"] = {
     "history_messages": 2000,
     "silence_budget_s": 45,
     "remote": {
+        "window": 262_144,
         "base": "https://api.deepinfra.com/v1/openai",
         "model": "google/gemma-4-31B-it-turbo",
         "key_env": "DEEPINFRA_API_KEY",
@@ -354,6 +362,7 @@ LLM_MODELS["kimi-cloud"] = {
     "history_messages": 2000,
     "silence_budget_s": 90,
     "remote": {
+        "window": 1_048_576,
         "base": "https://api.deepinfra.com/v1/openai",
         "model": "moonshotai/Kimi-K3.1-Pro",
         "key_env": "DEEPINFRA_API_KEY",
@@ -373,6 +382,7 @@ LLM_MODELS["kimi-wafer"] = {
     "history_messages": 2000,
     "silence_budget_s": 90,
     "remote": {
+        "window": 1_048_576,
         "base": "https://pass.wafer.ai/v1",
         "model": "Kimi-K3.1-Pro",
         "key_env": "WAFER_API_KEY",
@@ -412,6 +422,7 @@ LLM_MODELS["deepseek-pro-cloud"] = {
     "history_messages": 2000,
     "silence_budget_s": 90,
     "remote": {
+        "window": 1_048_576,
         "base": "https://api.deepinfra.com/v1/openai",
         "model": "deepseek-ai/DeepSeek-V4-Pro-0813",
         "key_env": "DEEPINFRA_API_KEY",
@@ -440,19 +451,47 @@ CLOUD_OFFERS: dict[str, str] = {
     "kimi-cloud": "Тоньше держит характер и пишет живее; заметно дороже.",
 }
 
-CLOUD_PROFILES: list[dict] = [
-    {"family": "gemma-cloud", "label": "Gemma 4", "marks": ("gemma",),
-     "like": "gemma-cloud-turbo", "vision": True},
-    {"family": "kimi", "label": "Kimi K3.1", "marks": ("kimi",),
-     "like": "kimi-cloud", "vision": True},
-    {"family": "deepseek", "label": "Общий", "marks": (),
-     "like": "", "vision": False},
-]
-_GENERIC_CLOUD = {
+SMALL_PROFILE, STRONG_PROFILE = "small", "strong"
+_SMALL_CLOUD = {
     "ctx": 65536, "history_budget": 24000,
     "ctx_steps": [[32768, 10000], [65536, 24000], [131072, 52000], [262144, 110000]],
     "history_messages": 2000, "silence_budget_s": 60,
 }
+_STRONG_CLOUD = {
+    "ctx": 131072, "history_budget": 52000,
+    "ctx_steps": [[65536, 24000], [131072, 52000], [262144, 110000]],
+    "history_messages": 2000, "silence_budget_s": 90,
+}
+CLOUD_PROFILES: list[dict] = [
+    {"family": SMALL_PROFILE, "label": "Небольшая модель", "marks": (),
+     "hint": ("Простые инструменты: память, заметки, напоминания, поиск, гардероб, "
+              "снимки. Приложение само подсказывает, когда какой вызвать, и подбирает "
+              "воспоминания к разговору."),
+     "spec": _SMALL_CLOUD, "vision": False},
+    {"family": STRONG_PROFILE, "label": "Сильная модель", "marks": (),
+     "hint": ("Все инструменты: ещё чтение сайтов, файлы в комнате персонажа, свои "
+              "виджеты, будильник для себя. Без подсказок: модель решает сама. Если "
+              "персонаж путает инструменты или не вызывает их — выберите «Небольшая "
+              "модель»."),
+     "spec": _STRONG_CLOUD, "vision": False},
+    {"family": "gemma-cloud", "label": "Gemma 4", "marks": ("gemma",),
+     "hint": "Настроен под Gemma 4. Другим моделям лучше подойдёт один из двух первых.",
+     "like": "gemma-cloud-turbo", "vision": True, "window": 131072},
+    {"family": "kimi", "label": "Kimi K3.1", "marks": ("kimi",),
+     "hint": ("Настроен под Kimi: свои тексты персонажей и окно на миллион токенов. "
+              "Другим моделям лучше подойдёт «Сильная модель»."),
+     "like": "kimi-cloud", "vision": True, "window": 1_000_000},
+]
+_BASE_PROFILE_OF = {"deepseek": SMALL_PROFILE, "hy4": SMALL_PROFILE,
+                    "deepseek-pro": STRONG_PROFILE}
+
+_SMALL_WORDS = frozenset(("mini", "nano", "lite", "small", "tiny", "micro", "nemo", "flash"))
+STRONG_FROM_B = 300
+_STRONG_LINES = ("gemini", "claude", "gpt", "chatgpt", "grok", "deepseek", "glm", "minimax")
+_STRONG_PAIRS = ({"qwen", "max"}, {"qwen", "flash"}, {"mistral", "large"})
+_STRONG_FLASH = _STRONG_LINES + ("qwen",)
+_VISION_LINES = ("gemini", "claude", "gpt", "chatgpt", "grok")
+_VISION_WORDS = frozenset(("vl", "vision", "omni"))
 
 
 def normalize_cloud_base(base: str) -> str:
@@ -535,8 +574,35 @@ def new_cloud_key_env(endpoints: list[dict], base: str) -> str:
     return out
 
 
+EFFORT_LEVELS = ("low", "medium", "high")
+EFFORT_GROUPS = ("session", "reflection", "other")
+
+
+def clean_effort(value) -> dict:
+    src = value if isinstance(value, dict) else {}
+    out = {}
+    for g in EFFORT_GROUPS:
+        v = str(src.get(g) or "").strip().lower()
+        out[g] = v if v in EFFORT_LEVELS else ""
+    return out
+
+
+def cloud_effort(llm) -> dict:
+    return clean_effort({g: getattr(llm, f"cloud_effort_{g}", "") for g in EFFORT_GROUPS})
+
+
+def set_cloud_effort(llm, effort: dict) -> None:
+    for g, v in clean_effort(effort).items():
+        setattr(llm, f"cloud_effort_{g}", v)
+
+
+def clean_cloud_profile(value) -> str:
+    f = str(value or "").strip().lower()
+    f = _BASE_PROFILE_OF.get(f, f)
+    return f if any(p["family"] == f for p in CLOUD_PROFILES) else ""
+
+
 def clean_cloud_endpoints(value) -> list[dict]:
-    profiles = {p["family"] for p in CLOUD_PROFILES}
     out: list[dict] = []
     for item in value if isinstance(value, list) else []:
         if len(out) >= CLOUD_ENDPOINTS_MAX:
@@ -558,11 +624,13 @@ def clean_cloud_endpoints(value) -> list[dict]:
         model = str(item.get("model") or "").strip()
         if len(model) > 200 or any(ch.isspace() for ch in model):
             model = ""
-        family = str(item.get("family") or "").strip().lower()
         vision = str(item.get("vision") or "").strip().lower()
+        think = str(item.get("service_thinking") or "").strip().lower()
         out.append({"base": base, "key_env": env, "model": model,
-                    "family": family if family in profiles else "",
-                    "vision": vision if vision in ("on", "off") else ""})
+                    "family": clean_cloud_profile(item.get("family")),
+                    "vision": vision if vision in ("on", "off") else "",
+                    "service_thinking": think if think in ("on", "off") else "",
+                    "effort": clean_effort(item.get("effort"))})
     return out
 
 
@@ -595,12 +663,15 @@ def remember_cloud_endpoint(llm, base: str, choice: dict | None = None) -> dict:
         if len(eps) >= CLOUD_ENDPOINTS_MAX:
             raise ValueError("список адресов полон")
         entry = {"base": base, "key_env": new_cloud_key_env(eps, base),
-                 "model": "", "family": "", "vision": ""}
+                 "model": "", "family": "", "vision": "", "service_thinking": "",
+                 "effort": clean_effort(None)}
         eps.append(entry)
     if choice:
         entry.update(model=str(choice.get("model") or ""),
                      family=str(choice.get("family") or ""),
-                     vision=str(choice.get("vision") or ""))
+                     vision=str(choice.get("vision") or ""),
+                     service_thinking=str(choice.get("service_thinking") or ""),
+                     effort=clean_effort(choice.get("effort")))
     llm.cloud_endpoints = clean_cloud_endpoints(eps)
     return dict(find_cloud_endpoint(llm.cloud_endpoints, base) or entry)
 
@@ -623,6 +694,7 @@ def seed_cloud_endpoints(llm, has_key) -> bool:
         if len(eps) < CLOUD_ENDPOINTS_MAX and find_cloud_endpoint(eps, base) is None:
             same_host = any(cloud_host(e["base"]) == cloud_host(base) for e in eps)
             eps.append({"base": base, "model": "", "family": "", "vision": "",
+                        "service_thinking": "", "effort": clean_effort(None),
                         "key_env": (env if env and not same_host
                                     else new_cloud_key_env(eps, base))})
 
@@ -639,7 +711,10 @@ def seed_cloud_endpoints(llm, has_key) -> bool:
         if current is not None and not current["model"] and model:
             current.update(model=model,
                            family=(getattr(llm, "cloud_family", "") or ""),
-                           vision=(getattr(llm, "cloud_vision", "") or ""))
+                           vision=(getattr(llm, "cloud_vision", "") or ""),
+                           service_thinking=(
+                               getattr(llm, "cloud_service_thinking", "") or ""),
+                           effort=cloud_effort(llm))
     for known, env in registry_endpoints():
         if has_key(env):
             add(known, env)
@@ -665,20 +740,55 @@ def find_cloud_entry(base: str, model: str) -> str:
     return ""
 
 
+def _model_words(model: str) -> list[str]:
+    import re
+    return re.findall(r"[a-z]+|\d+", (model or "").lower().rsplit("/", 1)[-1])
+
+
+def _model_billions(model: str) -> float:
+    import re
+    sizes = re.findall(r"(?<![a-z0-9.])(?:(\d+)x)?(\d+(?:\.\d+)?)b(?![a-z0-9])",
+                       (model or "").lower())
+    return max((float(n) * int(times or 1) for times, n in sizes), default=0.0)
+
+
 def guess_cloud_family(model: str) -> str:
     name = (model or "").lower()
     for p in CLOUD_PROFILES:
         if any(mark in name for mark in p["marks"]):
             return p["family"]
-    return CLOUD_PROFILES[-1]["family"]
+    words = _model_words(model)
+    small = _SMALL_WORDS.intersection(words)
+    if any(line in words for line in _STRONG_FLASH):
+        small = small - {"flash"}
+    if small:
+        return SMALL_PROFILE
+    size = _model_billions(model)
+    if size:
+        return STRONG_PROFILE if size >= STRONG_FROM_B else SMALL_PROFILE
+    strong = (any(line in words for line in _STRONG_LINES)
+              or any(pair <= set(words) for pair in _STRONG_PAIRS))
+    return STRONG_PROFILE if strong else SMALL_PROFILE
+
+
+def guess_cloud_vision(model: str) -> bool:
+    words = _model_words(model)
+    if _VISION_WORDS.intersection(words):
+        return True
+    return "oss" not in words and any(line in words for line in _VISION_LINES)
 
 
 def cloud_profile(family: str) -> dict:
-    f = (family or "").strip().lower()
-    for p in CLOUD_PROFILES:
-        if p["family"] == f:
-            return p
-    return CLOUD_PROFILES[-1]
+    f = clean_cloud_profile(family) or SMALL_PROFILE
+    return next(p for p in CLOUD_PROFILES if p["family"] == f)
+
+
+def auto_cloud_profile(base: str, model: str) -> tuple[dict, bool]:
+    spec = LLM_MODELS.get(find_cloud_entry(base, model))
+    if spec:
+        return cloud_profile(spec["family"]), bool(spec["remote"].get("vision"))
+    prof = cloud_profile(guess_cloud_family(model))
+    return prof, bool(prof["vision"] or guess_cloud_vision(model))
 
 
 def custom_cloud_spec(base: str, model: str, family: str = "", vision: str = "",
@@ -686,8 +796,9 @@ def custom_cloud_spec(base: str, model: str, family: str = "", vision: str = "",
     base = normalize_cloud_base(base)
     model = (model or "").strip()
     prof = cloud_profile(family or guess_cloud_family(model))
-    like = LLM_MODELS.get(prof["like"]) or _GENERIC_CLOUD
-    sees = prof["vision"] if vision not in ("on", "off") else vision == "on"
+    like = prof.get("spec") or LLM_MODELS[prof["like"]]
+    sees = (vision == "on" if vision in ("on", "off")
+            else prof["vision"] or guess_cloud_vision(model))
     return {
         "label": f"{model} (облако, {cloud_host(base)})",
         "model": "",
@@ -704,6 +815,7 @@ def custom_cloud_spec(base: str, model: str, family: str = "", vision: str = "",
             "key_env": key_env or new_cloud_key_env([], base),
             "reasoning_effort": "low",
             "vision": bool(sees),
+            "window": int(prof.get("window") or 0),
         },
     }
 
@@ -712,7 +824,7 @@ def resolve_cloud_choice(config: "AppConfig") -> str:
     llm = config.llm
     base = normalize_cloud_base(getattr(llm, "cloud_base", ""))
     model = (getattr(llm, "cloud_model", "") or "").strip()
-    family = (getattr(llm, "cloud_family", "") or "").strip().lower()
+    family = clean_cloud_profile(getattr(llm, "cloud_family", ""))
     vision = (getattr(llm, "cloud_vision", "") or "").strip().lower()
     if not valid_cloud_base(base) or not model:
         LLM_MODELS.pop(CUSTOM_CLOUD_KEY, None)
@@ -867,6 +979,7 @@ def apply_model_choice(config: "AppConfig", choice: str) -> bool:
         else:
             config.llm.server_launch_args = list(args) + ["-c", str(ctx)]
     config.llm.max_history_tokens = hist
+    config.llm.remote_window = int(_remote.get("window") or ctx) if _remote else 0
     config.llm.max_history_messages = int(spec.get("history_messages", 300))
     config.llm.server_mtp_draft = spec.get("mtp", "")
     args = config.llm.server_launch_args

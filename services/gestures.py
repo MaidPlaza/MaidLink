@@ -95,10 +95,15 @@ def has_gesture(text) -> bool:
     return bool(find(text))
 
 
+ACTION_RX = re.compile(
+    re.escape(OPEN) + r"\s*действие:\s*([^" + CLOSE + r"]{1,120}?)\s*" + re.escape(CLOSE))
+
+
 def render_transcript(text):
     if not isinstance(text, str) or OPEN not in text:
         return text
-    return TOKEN_RX.sub(lambda m: f"<жест>{m.group(1).strip()}</жест>", text)
+    text = TOKEN_RX.sub(lambda m: f"<жест>{m.group(1).strip()}</жест>", text)
+    return ACTION_RX.sub(lambda m: f"<действие>{m.group(1).strip()}</действие>", text)
 
 
 def turn_hint(matches: list[Match]) -> str:

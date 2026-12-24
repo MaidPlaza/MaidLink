@@ -44,4 +44,6 @@ contextBridge.exposeInMainWorld("maidlink", {
 
   getPathForFile: (file) => webUtils.getPathForFile(file),
   pickFile: (kind) => ipcRenderer.invoke("pick-file", kind),
+  saveAddonFile: (payload) => ipcRenderer.invoke("addon-save-file", payload),
+  openAddonFile: (payload) => ipcRenderer.invoke("addon-open-file", payload),
 });

@@ -8,7 +8,7 @@ export default function NsfwContent() {
   return (
     <div className="settings-nsfw">
       <div className="settings-nsfw-head">
-        <span className="settings-nsfw-label">Откровенный контент (18+)</span>
+        <span className="settings-row-label">Откровенный контент (18+)</span>
         <Toggle value={on} onChange={(v) => setRating(v ? 'nsfw' : 'sfw')} />
       </div>
       <div className="settings-nsfw-hint">

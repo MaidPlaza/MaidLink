@@ -1,8 +1,11 @@
 import React from 'react'
 import dashboardFrame from '../../assets/decorations/dashboard_frame.svg'
 import CharaterPreviewWindow from './CharaterPreviewWindow'
+import WidgetField from './WidgetField'
 
 const GRID_CONFIG = { cols: 6, rows: 4 }
+
+const FIELD_PATTERN = 'dots'
 
 function Marker({ r, c, maxR, maxC }) {
   const top    = r > 0
@@ -50,7 +53,7 @@ export default function Dashboard({ character, activeChar, identity, portraitUrl
     <div className="dashboard">
       <div className={`dashboard-content${dashboardVisible ? ' dashboard-content--visible' : ''}`}>
           <div  className='dashboard-background no-select'>
-              <svg className="dashboard-background-svg" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+              {FIELD_PATTERN === 'ticks' && <svg className="dashboard-background-svg" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
                 <defs>
                     <pattern id="dashboardBgPattern" width="46" height="46" patternUnits="userSpaceOnUse">
                         <path d="M1 45H8V46H0V38H1V45Z" />
@@ -68,8 +71,9 @@ export default function Dashboard({ character, activeChar, identity, portraitUrl
                     </pattern>
                   </defs>
                 <rect width="100%" height="100%" fill="url(#dashboardBgPattern)"/>
-              </svg>
+              </svg>}
           </div>
+          <WidgetField visible={dashboardVisible} dots={FIELD_PATTERN === 'dots'} />
       </div>
            <CharaterPreviewWindow
              character={character}

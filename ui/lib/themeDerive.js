@@ -26,10 +26,13 @@ export const SETTINGS_BLOCK_FROM_THEME = [
   ["Chat.CharacterInformation.Gallery.Viewer", "Chat.CharacterInformation.Gallery.Viewer.Bar.Background", "CharacterColorThemeDescription", "MainColor"],
   ["Chat.CharacterInformation.Gallery.Viewer", "Chat.CharacterInformation.Gallery.Viewer.FontColor", "Chat.Header", "Chat.Header.FontColor"],
   ["Chat.CharacterInformation.Gallery.Viewer", "Chat.CharacterInformation.Gallery.Viewer.Stage.Background", "Chat", "Chat.Background"],
+  ["Chat.RichText.UserAction", "Chat.RichText.UserAction.FontColor", "Chat.RichText", "Chat.RichText.Action.OnUser.FontColor"],
   ["Chat.Settings.Addons", "Chat.Settings.Addons.Background", "Chat.Settings", "Chat.Settings.Dropdown.Option.BackgroundSelected"],
   ["Chat.Settings.Drawing", "Chat.Settings.Drawing.Background", "Chat.Settings", "Chat.Settings.Dropdown.Option.BackgroundSelected"],
   ["Chat.Settings.Drawing", "Chat.Settings.Drawing.Status.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
   ["Chat.Settings.ImageGenSetup", "Chat.Settings.ImageGenSetup.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
+  ["Chat.Settings.ModelCloud", "Chat.Settings.ModelCloud.Effort.Caption.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
+  ["Chat.Settings.ModelCloud", "Chat.Settings.ModelCloud.Summary.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
   ["Chat.Settings.ModelPresets", "Chat.Settings.ModelPresets.Background", "Chat.Settings", "Chat.Settings.Dropdown.Option.BackgroundSelected"],
   ["Chat.Settings.ModelPresets", "Chat.Settings.ModelPresets.Card.BorderColorActive", "Chat.Settings", "Chat.Settings.Toggle.BackgroundActive"],
   ["Chat.Settings.ModelPresets", "Chat.Settings.ModelPresets.Card.BorderColorHover", "Chat.Settings", "Chat.Settings.Toggle.Background"],
@@ -47,6 +50,12 @@ export const SETTINGS_BLOCK_FROM_THEME = [
   ["Chat.Settings.ModelPresets", "Chat.Settings.ModelPresets.SpeedDot.BackgroundOn", "Chat.Settings", "Chat.Settings.Toggle.BackgroundActive"],
   ["Chat.Settings.ModelPresets", "Chat.Settings.ModelPresets.SpeedDot.BorderColor", "Chat.Settings", "Chat.Settings.Toggle.Background"],
   ["Chat.Settings.ModelPresets", "Chat.Settings.ModelPresets.Title.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
+  ["Chat.Settings.ModelSource", "Chat.Settings.ModelSource.Badge.Background", "Chat.Settings", "Chat.Settings.Toggle.Background"],
+  ["Chat.Settings.ModelSource", "Chat.Settings.ModelSource.Badge.FontColor", "Chat.Settings", "Chat.Settings.Toggle.KnobBackground"],
+  ["Chat.Settings.ModelSource", "Chat.Settings.ModelSource.Banner.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
+  ["Chat.Settings.ModelSource", "Chat.Settings.ModelSource.Group.Title.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
+  ["Chat.Settings.ModelSource", "Chat.Settings.ModelSource.Tab.BorderColorView", "Chat.Settings", "Chat.Settings.Toggle.BackgroundActive"],
+  ["Chat.Settings.ModelSource", "Chat.Settings.ModelSource.Tab.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
   ["Chat.Settings.Panel", "Chat.Settings.Panel.Card.Border", "Chat.Settings", "Chat.Settings.Dropdown.Border"],
   ["Chat.Settings.Panel", "Chat.Settings.Panel.Empty.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
   ["Chat.Settings.Panel", "Chat.Settings.Panel.Header.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
@@ -61,7 +70,14 @@ export const SETTINGS_BLOCK_FROM_THEME = [
   ["Chat.Settings.Protection", "Chat.Settings.Protection.Code.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
   ["Chat.Settings.Protection", "Chat.Settings.Protection.Code.Value.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
   ["Chat.Settings.Protection", "Chat.Settings.Protection.Row.Background", "Chat.Settings", "Chat.Settings.Dropdown.Option.BackgroundSelected"],
+  ["Chat.Settings.RecoveryCode", "Chat.Settings.RecoveryCode.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
+  ["Chat.Settings.RecoveryCode", "Chat.Settings.RecoveryCode.Value.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
+  ["Chat.Settings.SecondaryButton", "Chat.Settings.SecondaryButton.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
   ["Chat.Settings.Sound", "Chat.Settings.Sound.Value.FontColor", "Chat.Settings", "Chat.Settings.Dropdown.FontColor"],
+]
+
+export const DARK_BLOCK_FROM_THEME = [
+  ["Chat.RichText.UserAction", "Chat.RichText.UserAction.FontColor", "Chat.RichText", "Chat.RichText.Action.FontColor"],
 ]
 
 export const COMPUTED_BLOCK_TOKENS = [
@@ -159,10 +175,10 @@ export function applyLegacyMessageFont(base, merged) {
   return merged
 }
 
-export function deriveBlockTokens(theme) {
+export function deriveBlockTokens(theme, pairs = SETTINGS_BLOCK_FROM_THEME) {
   if (!isBlock(theme)) return theme
   let out = theme
-  for (const [block, key, srcBlock, srcKey] of SETTINGS_BLOCK_FROM_THEME) {
+  for (const [block, key, srcBlock, srcKey] of pairs) {
     const own = isBlock(theme[block]) ? theme[block][key] : undefined
     if (nonEmpty(own)) continue
     const v = isBlock(theme[srcBlock]) ? theme[srcBlock][srcKey] : undefined
@@ -245,7 +261,7 @@ export function buildPaletteBlockMap(baseStructure, theme) {
 export function composeTheme(lightDefault, darkDefault, rawTheme, { dark = false } = {}) {
   const base = dark && isBlock(darkDefault) ? darkDefault : lightDefault
   const isDark = base !== lightDefault
-  const theme = isDark ? rawTheme : deriveBlockTokens(deriveFlatTokens(rawTheme))
+  const theme = isDark ? deriveBlockTokens(rawTheme, DARK_BLOCK_FROM_THEME) : deriveBlockTokens(deriveFlatTokens(rawTheme))
   if (!isBlock(theme) || !Object.keys(theme).length) return { theme: null, merged: lightDefault }
   const merged = mergeStructures(base, theme)
   if (isDark) {

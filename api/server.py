@@ -141,6 +141,8 @@ async def _lifespan(app: FastAPI):
     config.llm.model = _setup_mod.resolve_llm_model(project_root, config.llm.model)
     from services import addons as _addons_mod
     _addons_mod.apply_rating_ceiling(config, project_root)
+    _addon_hooks_install(asyncio.get_running_loop())
+    _widget_layout_install(asyncio.get_running_loop())
 
     _app_config = config
 
@@ -275,6 +277,8 @@ async def _lifespan(app: FastAPI):
                 await t
             except asyncio.CancelledError:
                 pass
+        if _state:
+            await asyncio.to_thread(_flush_note_save)
         nvml_shutdown()
         try:
             store = _state.get("store") if _state else None
@@ -660,6 +664,12 @@ def _get_state():
     history.forms = lambda obj: _user_forms_for(_state.get("character"), obj)
 
     client.activity_observer = lambda label: _state.__setitem__("llm_activity", label)
+    client.addon_pipe = lambda zone: _addon_output_pipe(_state or None, zone=zone)
+    from services import addon_mask as _addon_mask
+    client.addon_mask = lambda zone: _addon_mask.build(PROJECT_ROOT, zone)
+    history.room = client.mask_room
+    import memory.unified as _mu
+    _mu.transcript_user_hook = _addon_transcript_hook
     from persona.gender import gender_of as _gender_of
     client.gender_provider = lambda: _gender_of(_state.get("character"))
     _state.update({
@@ -691,10 +701,11 @@ def _get_state():
         "session_initiated_by": None,
         "proactive_session_started_at": 0.0,
         "document": None,
-        "shown_image_urls": set(),
         "image_source_hint_shown": False,
         "last_image_rows": {},
         "last_shown_image_tags": None,
+        "last_shown_row": None,
+        "shown_rows": [],
         "last_reflection_report": "",
     })
     _state["persona"] = None
@@ -925,7 +936,8 @@ async def _finalize_session_sync(state: dict, ws: WebSocket | None, loop,
             state["identity"].save()
 
         try:
-            await loop.run_in_executor(None, _gen_summary)
+            from services import addon_zone as _azone
+            await loop.run_in_executor(None, _azone.run_in, "reflection", _gen_summary)
         except Exception as e:
             print(f"[finalize] сводка сессии не удалась "
                   f"({type(e).__name__}: {e}) — сессия закрывается без summary")
@@ -944,10 +956,11 @@ async def _finalize_session_sync(state: dict, ws: WebSocket | None, loop,
         state["document"] = None
         _room_permissions.reset_session(state)
         _wake.reset_session(state)
-        state["shown_image_urls"] = set()
         state["image_source_hint_shown"] = False
         state["last_image_rows"] = {}
         state["last_shown_image_tags"] = None
+        state["last_shown_row"] = None
+        state["shown_rows"] = []
         state["fake_image_action_seen"] = False
         state["session_initiated_by"] = None
         state["proactive_session_started_at"] = 0.0
@@ -976,10 +989,11 @@ async def _drop_session(state: dict, reason: str = "") -> None:
     state["document"] = None
     _room_permissions.reset_session(state)
     _wake.reset_session(state)
-    state["shown_image_urls"] = set()
     state["image_source_hint_shown"] = False
     state["last_image_rows"] = {}
     state["last_shown_image_tags"] = None
+    state["last_shown_row"] = None
+    state["shown_rows"] = []
     state["fake_image_action_seen"] = False
     state["session_processing"] = False
     state["pending_scenario_marks"] = []
@@ -1238,6 +1252,7 @@ def _event_turn(state: dict, note: str, *, image_b64: str | None = None,
     _, tail = build_prompt_parts(
         state["persona"], memory=memory, backend=client.backend,
         tools=prefix["tools"], is_new_session=False, query_text="",
+        addon_blocks=_addon_prompt_blocks(state) if _addon_code_addons_any() else None,
         axis_examples=True,
         current_outfit_label=_look_note(state, outfit_id),
         scenario_note=(scenario_note if scenario_note is not None
@@ -1289,7 +1304,8 @@ def _event_turn(state: dict, note: str, *, image_b64: str | None = None,
             char_name=character.name, char_gender=gender_of(character),
             verbose_style=style_wants_verbose(getattr(character, "response_style", "")),
             deferred_pending=_deferred,
-            single_turn=True, on_mood_header=_on_header):
+            single_turn=True, on_mood_header=_on_header,
+            output=_addon_output_pipe(state)):
         if tok is STREAM_RESET:
             buf.clear()
         elif tok is STREAM_SPLIT:
@@ -1343,6 +1359,7 @@ def _event_turn_classic(state: dict, note: str, *, allow_actions: bool = False) 
     system, tail = build_prompt_parts(
         state["persona"], **_turn_static_kwargs(state, tools),
         is_new_session=False, query_text="",
+        addon_blocks=_addon_prompt_blocks(state) if _addon_code_addons_any() else None,
         scenario_note=_scenario_block(state, advance=False),
         aftereffect_note=_aftereffect_block(state, advance=False),
         recalled_records=[], absent_refs=[],
@@ -1373,7 +1390,7 @@ def _event_turn_classic(state: dict, note: str, *, allow_actions: bool = False) 
                              if allow_actions else 3),
             char_name=character.name, char_gender=gender_of(character),
             verbose_style=style_wants_verbose(getattr(character, "response_style", "")),
-            deferred_pending=_deferred):
+            deferred_pending=_deferred, output=_addon_output_pipe(state)):
         if tok is STREAM_RESET:
             buf.clear()
         elif tok is STREAM_SPLIT:
@@ -1557,12 +1574,14 @@ def _generate_image_reaction(state: dict, image_path, intent: str = "",
             thinking=state["client"].live_thinking(),
             live_turn=True,
             label="Реакция на снимок",
+            addon_zone="session",
         )
     except Exception as e:
         print(f"[image-reaction] chat error: {e}")
         return static_fallback if explicit else ""
 
     reaction = strip_tool_calls(response or "").strip()
+    reaction = _addon_output_text(state, reaction)
     if not reaction or _REACTION_TOOLISH_RX.search(reaction):
         print(f"[image-reaction] tool-call narrative/empty → retry: "
               f"{(response or '')[:80]!r}")
@@ -1573,7 +1592,7 @@ def _generate_image_reaction(state: dict, image_path, intent: str = "",
             response2 = state["client"].chat(
                 messages=[{"role": "user", "content": _retry_content}],
                 system=system_prompt, thinking=False, live_turn=True,
-                label="Реакция на снимок (повтор)")
+                label="Реакция на снимок (повтор)", addon_zone="session")
         except Exception as e:
             print(f"[image-reaction] retry chat error: {e}")
             response2 = ""
@@ -1635,7 +1654,7 @@ def _generate_nsfw_ack(state: dict, intent: str) -> str:
         response = state["client"].chat(
             messages=[{"role": "user", "content": user_text}],
             system=system_prompt, thinking=state["client"].live_thinking(),
-            label="NSFW-подводка", live_turn=True)
+            label="NSFW-подводка", live_turn=True, addon_zone="session")
     except Exception as e:
         print(f"[nsfw-ack] chat error: {e}")
         return "Момент~ сейчас сделаю…"
@@ -1826,6 +1845,36 @@ async def _process_semantic_pending(state: dict, ws, loop, action: dict) -> None
           f"(confirm={'in-character' if in_character else 'template' if out_msg else 'none'})")
 
 
+def _remember_shown(state: dict, action: dict, loop) -> None:
+    from persona import shown_media
+    entry = action.get("shown")
+    if not entry:
+        return
+    shown_media.remember(state, entry)
+    _save_note_later(state)
+    if entry.get("video_id") and not entry.get("title"):
+        def _title():
+            from services.web import youtube_title
+            title = youtube_title(entry["video_id"])
+            if title:
+                shown_media.set_title(state, entry["key"], title)
+                _save_note_later(state)
+        loop.run_in_executor(None, _title)
+
+
+WIDGET_ACTIONS = ("base_widgets", "addon_panel")
+
+
+async def _send_widget_action(state: dict, ws, action: dict) -> None:
+    if action.get("kind") == "base_widgets":
+        await _push_base_widgets(state, ws, str(action.get("open") or ""))
+        return
+    from services import addons as _addons
+    addon = _addons.enabled_addon(PROJECT_ROOT, action.get("addon_id", ""))
+    if addon is not None:
+        await _addon_send_panel(state, ws, addon, open_=bool(action.get("open")))
+
+
 async def _process_pending_actions(state: dict, ws: WebSocket, loop) -> None:
     memory = state["memory"]
     actions = _order_pending_actions(list(memory.pending_actions))
@@ -1913,6 +1962,27 @@ async def _process_pending_actions(state: dict, ws: WebSocket, loop) -> None:
                 pass
             continue
 
+        if kind == "addon_notice":
+            try:
+                await ws.send_json({"type": "addon_notice",
+                                    "addon_id": action.get("addon_id", ""),
+                                    "name": action.get("name", ""),
+                                    "text": action.get("text", "")})
+            except Exception:
+                pass
+            continue
+        if kind in WIDGET_ACTIONS:
+            await _send_widget_action(state, ws, action)
+            continue
+        if kind == "addon_sound":
+            try:
+                await ws.send_json({"type": "addon_sound",
+                                    "addon_id": action.get("addon_id", ""),
+                                    "src": action.get("src", "")})
+            except Exception:
+                pass
+            continue
+
         if kind == "app_opened":
             try:
                 await ws.send_json({"type": "system",
@@ -1943,6 +2013,7 @@ async def _process_pending_actions(state: dict, ws: WebSocket, loop) -> None:
                     await ws.send_json({"type": "image",
                                         "url": _register_webimg(
                                             url, direct=bool(action.get("direct")))})
+                _remember_shown(state, action, loop)
             except Exception:
                 pass
             continue
@@ -1956,6 +2027,7 @@ async def _process_pending_actions(state: dict, ws: WebSocket, loop) -> None:
                     "video_id": action.get("video_id", ""),
                     "url": action.get("url", ""),
                 })
+                _remember_shown(state, action, loop)
             except Exception:
                 pass
             continue
@@ -2148,7 +2220,8 @@ async def _process_pending_actions(state: dict, ws: WebSocket, loop) -> None:
                     if _gpol and _gpol != comment:
                         await ws.send_json({"type": "debug", "tag": "grammar",
                                             "data": {"before": comment, "after": _gpol}})
-                        comment = _gpol
+                        comment = await asyncio.to_thread(
+                            _addon_output_text, state, _gpol, hooks=False)
                 if comment:
                     await ws.send_json({
                         "type": "response",
@@ -2273,12 +2346,13 @@ async def _send_reply_stats(state: dict, ws, gen_stats=None) -> None:
         _full_ctx = 0
     _sys_tokens = _et(state.get("last_prompt") or "")
     _hist_tokens = state["history"].window_tokens()
+    _hist_budget = state["history"].window_budget()
     payload = {
         "type": "stats",
         "ctx_tokens": _sys_tokens + _hist_tokens,
-        "ctx_budget": _full_ctx or state["history"].max_tokens,
+        "ctx_budget": _full_ctx or _hist_budget,
         "hist_tokens": _hist_tokens,
-        "hist_budget": state["history"].max_tokens,
+        "hist_budget": _hist_budget,
     }
     if gen_stats:
         payload.update(
@@ -2362,7 +2436,8 @@ def _maybe_probe_slow_turn(state: dict, gen_stats) -> None:
         pass
 
 
-_SEARCH_TRACE_TOOLS = frozenset({"search_anime_art", "search_images", "web_search"})
+_SEARCH_TRACE_TOOLS = frozenset({"search_anime_art", "search_images", "web_search",
+                                 "search_shown"})
 
 
 def _trace_result_short(name: str, result_short: str) -> str:
@@ -2372,6 +2447,9 @@ def _trace_result_short(name: str, result_short: str) -> str:
     if name == "read_file":
         return ("(файл был прочитан в тот момент; его текста здесь нет — нужен "
                 "снова, прочитай read_file)")
+    if name == "read_library":
+        return ("(инструкция была открыта в тот момент; её текста здесь нет — нужна "
+                "снова, открой read_library)")
     return result_short
 
 
@@ -2392,7 +2470,7 @@ def _trace_arguments(name: str, arguments):
 
 
 _IMAGE_ACTION_TOOLS = frozenset({"draw", "show_image", "search_anime_art",
-                                 "search_images", "open_anime_art"})
+                                 "search_images", "open_anime_art", "search_shown"})
 
 _PHOTO_WORD = r"(?:снимок|селфи|фотографи[яю]|фото(?![а-я])|картинк\w+)"
 _FAKE_IMAGE_NEW_RX = [
@@ -2629,14 +2707,15 @@ async def _end_session_manual(s: dict, ws) -> None:
 
 
 async def _collect_burst(s: dict, ws, first_text: str, first_image,
-                         lifecycle) -> tuple[str, object]:
+                         lifecycle, *, first_app: bool = False) -> tuple[str, object]:
     scfg = getattr(s.get("config"), "session", None)
     base_wait = float(getattr(scfg, "burst_wait_seconds", 2.0) or 0.0)
     typing_grace = float(getattr(scfg, "burst_typing_grace_seconds", 4.0) or 0.0)
     max_hold = float(getattr(scfg, "burst_max_hold_seconds", 90.0) or 0.0)
     texts = [first_text] if first_text else []
     image = first_image
-    if base_wait <= 0 or image or (first_text or "").startswith("/"):
+    s["burst_parts"] = 1
+    if base_wait <= 0 or image or first_app or (first_text or "").startswith("/"):
         return "\n".join(texts), image
     start = time.monotonic()
     deadline = start + base_wait
@@ -2671,7 +2750,7 @@ async def _collect_burst(s: dict, ws, first_text: str, first_image,
         if ntype == "message":
             t = (nxt.get("text") or "").strip()
             img = nxt.get("image")
-            if t.startswith("/") and not img:
+            if (t.startswith("/") and not img) or nxt.get("origin") == "app":
                 s.setdefault("queued_ws_messages", []).append(nxt)
                 break
             if t:
@@ -2683,6 +2762,7 @@ async def _collect_burst(s: dict, ws, first_text: str, first_image,
                 break
             deadline = time.monotonic() + base_wait
             continue
+    s["burst_parts"] = 1 + merged
     if merged:
         print(f"[burst] склеено сообщений: {1 + merged}")
     return "\n".join(texts), image
@@ -2918,7 +2998,7 @@ def _note_window_shift(s: dict) -> None:
           "past the system prompt)")
     from llm import cloud as _cloud
     _cloud.log_usage(kind="window_shift", window_tokens=hist.window_tokens(),
-                     budget=hist.max_tokens)
+                     budget=hist.window_budget())
 
 
 def _apply_mood_verdict(s: dict, appraised, source: str = "appraisal") -> None:
@@ -4554,6 +4634,16 @@ def _image_data_url(image: str) -> str:
     return image if image.startswith("data:") else f"data:image/jpeg;base64,{image}"
 
 
+def _photo_data_url(image: str) -> str:
+    from services import image_privacy as _ipriv
+    url = _image_data_url(image)
+    try:
+        return _ipriv.clean_data_url(url)
+    except _ipriv.UnreadableImage as e:
+        print(f"[image] метаданные фото не убраны: {e}")
+        return url
+
+
 def _get_drawing_boundaries(state: dict, _frozen: bool = False) -> str | None:
     if not drawing_available(state):
         return None
@@ -4940,6 +5030,7 @@ def _cloud_endpoint_rows(active_base: str = "") -> list[dict]:
             "key_required": required,
             "ready": present or not required,
             "model": e["model"], "profile": e["family"], "vision": e["vision"],
+            "service_thinking": e["service_thinking"], "effort": e["effort"],
             "current": bool(active_base) and e["base"].lower() == active_base.lower(),
         })
     return rows
@@ -4978,13 +5069,31 @@ def _cloud_info() -> dict:
         "key_ok": bool(info.get("key_present")) or (active and not key_required),
         "base": base,
         "model_id": model_id,
-        "profile": getattr(llm, "cloud_family", "") if llm is not None else "",
+        "profile": (_cfgmod.clean_cloud_profile(getattr(llm, "cloud_family", ""))
+                    if llm is not None else ""),
         "vision": getattr(llm, "cloud_vision", "") if llm is not None else "",
+        "service_thinking": (getattr(llm, "cloud_service_thinking", "")
+                                if llm is not None else ""),
+        "effort": _cfgmod.cloud_effort(llm) if llm is not None else _cfgmod.clean_effort(None),
         "endpoints": _cloud_endpoint_rows(base if active else ""),
-        "profiles": [{"value": p["family"], "label": p["label"]}
+        "profiles": [{"value": p["family"], "label": p["label"], "hint": p["hint"]}
                      for p in _cfgmod.CLOUD_PROFILES],
+        "auto": _cloud_auto(base, model_id),
     })
     return info
+
+
+def _cloud_auto(base: str, model: str) -> dict | None:
+    import config as _cfgmod
+    if not (model or "").strip():
+        return None
+    prof, sees = _cfgmod.auto_cloud_profile(base, model)
+    return {"profile": prof["family"], "vision": sees}
+
+
+@app.get("/api/cloud/profile")
+async def get_cloud_profile(model: str = "", base: str = ""):
+    return {"auto": _cloud_auto(base[:500], model[:200])}
 
 
 @app.get("/api/cloud")
@@ -5061,6 +5170,8 @@ async def cloud_connect(payload: dict | None = None):
     key = str(p.get("key") or "").strip()
     family = str(p.get("profile") or "").strip().lower()
     vision = str(p.get("vision") or "").strip().lower()
+    think = str(p.get("service_thinking") or "").strip().lower()
+    effort = _cfgmod.clean_effort(p.get("effort"))
     if not _cfgmod.valid_cloud_base(base) or len(base) > 500:
         return {"ok": False, "field": "base", "error": _CLOUD_BASE_HINT}
     if not model or len(model) > 200 or any(ch.isspace() for ch in model):
@@ -5069,10 +5180,11 @@ async def cloud_connect(payload: dict | None = None):
                          "без пробелов."}
     if key and (len(key) > 4096 or any(ch.isspace() for ch in key)):
         return {"ok": False, "field": "key", "error": _CLOUD_KEY_HINT}
-    if family not in {x["family"] for x in _cfgmod.CLOUD_PROFILES}:
-        family = ""
+    family = _cfgmod.clean_cloud_profile(family)
     if vision not in ("on", "off"):
         vision = ""
+    if think not in ("on", "off"):
+        think = ""
     name = _cloud.base_name(base)
     use_key = key or _stored_cloud_key(base)
     if not use_key and _cloud.needs_key(base):
@@ -5095,20 +5207,30 @@ async def cloud_connect(payload: dict | None = None):
         except Exception as e:
             llm.cloud_endpoints = listed
             return {"ok": False, "error": f"Не удалось сохранить ключ: {type(e).__name__}"}
-    prev = (llm.cloud_base, llm.cloud_model, llm.cloud_family, llm.cloud_vision)
+    prev = (llm.cloud_base, llm.cloud_model, llm.cloud_family, llm.cloud_vision,
+            llm.cloud_service_thinking)
+    prev_effort = _cfgmod.cloud_effort(llm)
     llm.cloud_base, llm.cloud_model = base, model
     llm.cloud_family, llm.cloud_vision = family, vision
+    llm.cloud_service_thinking = think
+    _cfgmod.set_cloud_effort(llm, effort)
     choice = _cfgmod.resolve_cloud_choice(cfg)
     res = await _switch_to_cloud(choice)
     if res.get("error"):
-        (llm.cloud_base, llm.cloud_model, llm.cloud_family, llm.cloud_vision) = prev
+        (llm.cloud_base, llm.cloud_model, llm.cloud_family, llm.cloud_vision,
+         llm.cloud_service_thinking) = prev
+        _cfgmod.set_cloud_effort(llm, prev_effort)
         _cfgmod.resolve_cloud_choice(cfg)
         remember_state(cfg, {"llm.cloud_endpoints": llm.cloud_endpoints}, PROJECT_ROOT)
         return {"ok": False, "error": res["error"]}
     _cfgmod.remember_cloud_endpoint(llm, base, {"model": model, "family": family,
-                                                "vision": vision})
+                                                "vision": vision,
+                                                "service_thinking": think,
+                                                "effort": effort})
     remember_state(cfg, {"llm.cloud_base": base, "llm.cloud_model": model,
                          "llm.cloud_family": family, "llm.cloud_vision": vision,
+                         "llm.cloud_service_thinking": think,
+                         **{f"llm.cloud_effort_{g}": v for g, v in effort.items()},
                          "llm.cloud_endpoints": llm.cloud_endpoints}, PROJECT_ROOT)
     print(f"[cloud] подключение: {name} · {model} → {choice} "
           f"(ключ проверен у провайдера: {'да' if verdict else 'не удалось'})")
@@ -5122,6 +5244,41 @@ async def cloud_connect(payload: dict | None = None):
         out["warning"] = ("В списке моделей провайдера такого названия нет. "
                           "Если ответы не придут — проверьте название.")
     return out
+
+
+@app.post("/api/cloud/options")
+async def cloud_options(payload: dict | None = None):
+    import config as _cfgmod
+    cfg = _app_config
+    if cfg is None:
+        return JSONResponse({"error": "приложение ещё запускается"}, status_code=503)
+    llm = cfg.llm
+    base = _cfgmod.normalize_cloud_base(getattr(llm, "cloud_base", ""))
+    model = (getattr(llm, "cloud_model", "") or "").strip()
+    if not _cfgmod.valid_cloud_base(base) or not model:
+        return {"ok": False, "error": "Облачная модель не подключена."}
+    p = payload or {}
+    think = (llm.cloud_service_thinking or "").strip().lower()
+    if "service_thinking" in p:
+        think = str(p.get("service_thinking") or "").strip().lower()
+    if think not in ("on", "off"):
+        think = ""
+    effort = _cfgmod.cloud_effort(llm)
+    if isinstance(p.get("effort"), dict):
+        effort = _cfgmod.clean_effort({**effort, **p["effort"]})
+    llm.cloud_service_thinking = think
+    _cfgmod.set_cloud_effort(llm, effort)
+    _cloud_endpoints()
+    try:
+        _cfgmod.remember_cloud_endpoint(llm, base, {
+            "model": model, "family": llm.cloud_family, "vision": llm.cloud_vision,
+            "service_thinking": think, "effort": effort})
+    except ValueError:
+        pass
+    remember_state(cfg, {"llm.cloud_service_thinking": think,
+                         **{f"llm.cloud_effort_{g}": v for g, v in effort.items()},
+                         "llm.cloud_endpoints": llm.cloud_endpoints}, PROJECT_ROOT)
+    return {"ok": True, "service_thinking": think, "effort": effort}
 
 
 @app.post("/api/cloud/forget")
@@ -5150,9 +5307,13 @@ async def cloud_forget(payload: dict | None = None):
     patch = {"llm.cloud_endpoints": llm.cloud_endpoints}
     if _cfgmod.normalize_cloud_base(llm.cloud_base).lower() == base.lower():
         llm.cloud_base = llm.cloud_model = llm.cloud_family = llm.cloud_vision = ""
+        llm.cloud_service_thinking = ""
+        _cfgmod.set_cloud_effort(llm, {})
         _cfgmod.resolve_cloud_choice(cfg)
         patch.update({"llm.cloud_base": "", "llm.cloud_model": "",
-                      "llm.cloud_family": "", "llm.cloud_vision": ""})
+                      "llm.cloud_family": "", "llm.cloud_vision": "",
+                      "llm.cloud_service_thinking": "",
+                      **{f"llm.cloud_effort_{g}": "" for g in _cfgmod.EFFORT_GROUPS}})
         if (llm.cloud_choice or "") not in ("", "off"):
             patch["llm.cloud_choice"] = "off"
     remember_state(cfg, patch, PROJECT_ROOT)
@@ -5273,10 +5434,797 @@ async def imagegen_checkpoint_endpoint(payload: dict):
     return res
 
 
+def _addon_hooks_install(loop) -> None:
+    try:
+        from services import addon_events as _aev
+        from services import addon_runtime as _art
+    except Exception as e:
+        print(f"[addons] движок кода недоступен: {e}")
+        return
+
+    def _on_disable(addon_id: str, reason: str) -> None:
+        try:
+            asyncio.run_coroutine_threadsafe(_addon_auto_disabled(addon_id, reason), loop)
+        except Exception as e:
+            print(f"[addons] {addon_id}: окно не уведомлено о выключении: {e}")
+
+    def _deliver(addon, out: dict, state: dict | None) -> None:
+        st = state if state is not None else _addon_ui_state()
+        if st is None:
+            return
+        asyncio.run_coroutine_threadsafe(_addon_send_effects(st, None, addon, out), loop)
+
+    _art.on_auto_disable = _on_disable
+    _art.session_provider = _addon_session_info
+    _aev.state_provider = _addon_ui_state
+    _aev.deliver = _deliver
+
+
+def _addon_session_info(state: dict | None) -> dict:
+    state = state or {}
+    out = {"generating": bool(state.get("chat_turn_active")), "voice": False}
+    try:
+        llm = state["config"].llm
+        if (llm.cloud_choice or "") not in ("", "off"):
+            from urllib.parse import urlsplit
+            out["provider"] = urlsplit(llm.cloud_base or "").hostname or "cloud"
+            out["model"] = llm.cloud_model or llm.cloud_choice
+        else:
+            out["provider"] = "local"
+            out["model"] = Path(llm.model or "").stem
+    except Exception:
+        pass
+    return out
+
+
+async def _addon_auto_disabled(addon_id: str, reason: str) -> None:
+    from services import addons as _addons
+    try:
+        _addons.apply_rating_ceiling(_get_state()["config"], PROJECT_ROOT)
+    except Exception:
+        pass
+    await _apply_addon_content(f"{addon_id} выключен приложением")
+    found = _addons.find(PROJECT_ROOT, addon_id)
+    text = (f"Аддон «{found.name if found else addon_id}» выключен: его код несколько раз "
+            f"подряд не сработал. Подробности — на странице «Аддоны» (кнопка сбоку окна).")
+    try:
+        await _broadcast_or_queue_session_event(
+            _get_state(), {"type": "addons_changed", "addon_id": addon_id, "reason": text})
+    except Exception:
+        pass
+
+
+def _addon_code_addons(perm: str) -> list:
+    try:
+        from services import addon_runtime as _art
+        from services import addons as _addons
+    except Exception:
+        return []
+    if not _art.available():
+        return []
+    out = []
+    for a in _addons.enabled_addons(PROJECT_ROOT):
+        if not a.api.code:
+            continue
+        perms = _addons.granted_permissions(PROJECT_ROOT, a)
+        if perm in perms:
+            out.append((a, perms))
+    return out
+
+
+def _widget_field_block(state: dict | None) -> str:
+    from services import addon_api as _aapi
+    from services import addon_runtime as _art
+    from services import base_widgets as _bw
+    from services import widget_field as _wf
+    cid = _art.character_id_of(state)
+    if _wf.state_for(cid) is None:
+        return ""
+    names = {_wf.addon_widget_id(a.id): a.name
+             for a, _perms in _addon_code_addons(_aapi.PERM_PANEL)}
+    from tools import notes as _nt
+    records = _note_records(state) or {}
+    phrases = _bw.field_phrases(
+        cid, notes={rid: r.title for rid, r in records.items()},
+        shared={rid: _nt.is_unseen(r) for rid, r in records.items() if _nt.is_shared(r)})
+    from tools import timer as _tm
+    mem = (state or {}).get("memory")
+    if mem is not None:
+        now = time.time()
+        for rec in _tm.field_timers(mem, now):
+            phrases[_tm.timer_widget_id(rec.record_id)] = _tm.field_phrase(rec, now)
+    text = _wf.note(cid, names, phrases=phrases)
+    return f"<поле_виджетов>\n{text}\n</поле_виджетов>" if text else ""
+
+
+def _widget_titles(state: dict | None) -> dict[str, str]:
+    from services import addon_api as _aapi
+    from services import addon_runtime as _art
+    from services import base_widgets as _bw
+    from services import widget_field as _wf
+    from tools import notes as _nt
+    from tools import timer as _tm
+    records = _note_records(state) or {}
+    out = _bw.field_titles(
+        _art.character_id_of(state), notes={rid: r.title for rid, r in records.items()},
+        shared={rid for rid, r in records.items() if _nt.is_shared(r)})
+    out["timer:new"] = "форма «Новый таймер»"
+    mem = (state or {}).get("memory")
+    if mem is not None:
+        out.update((_tm.timer_widget_id(r.record_id), _tm.field_title(r))
+                   for r in _tm.field_timers(mem))
+    for a, _perms in _addon_code_addons(_aapi.PERM_PANEL):
+        out[_wf.addon_widget_id(a.id)] = f"«{_wf.clean_name(a.name)}»"
+    return out
+
+
+def _widget_layout_install(loop) -> None:
+    from services import widget_layout as _wl
+
+    async def _deliver(state: dict, ws, event: dict) -> None:
+        queue = getattr(state.get("memory"), "pending_actions", None) or []
+        for action in [a for a in queue if a.get("kind") in WIDGET_ACTIONS]:
+            queue.remove(action)
+            await _send_widget_action(state, ws, action)
+        await ws.send_json(event)
+
+    def _send(event: dict) -> bool:
+        state = _addon_ui_state()
+        ws = (state or {}).get("active_ws")
+        if ws is None:
+            return False
+        try:
+            asyncio.run_coroutine_threadsafe(_deliver(state, ws, event), loop).result(timeout=5)
+        except Exception as e:
+            print(f"[widgets] раскладка: вопрос не ушёл в окно: {type(e).__name__}: {e}")
+            return False
+        return True
+
+    _wl.connect(_send, lambda: _widget_titles(_addon_ui_state()))
+
+
+def _addon_prompt_blocks(state: dict, user_text: str = "") -> list[str]:
+    from services import addon_api as _aapi
+    from services import addon_runtime as _art
+    blocks = []
+    try:
+        field = _widget_field_block(state)
+    except Exception as e:
+        print(f"[addons] заметка о поле виджетов: {type(e).__name__}: {e}")
+        field = ""
+    if field:
+        blocks.append(field)
+    for a, perms in _addon_code_addons(_aapi.PERM_PROMPT):
+        try:
+            res = _art.call(PROJECT_ROOT, a, _aapi.KIND_EVENT, _aapi.EVENT_PROMPT,
+                            state=state, perms=perms,
+                            extra={"turn": {"user_text": user_text or ""}})
+        except Exception as e:
+            print(f"[addons] {a.id}: prompt: {type(e).__name__}: {e}")
+            continue
+        text = (res.effects.prompt or "").strip() if res and res.ok and res.effects else ""
+        if text:
+            blocks.append(f"<аддон_{a.id}>\n{text}\n</аддон_{a.id}>")
+    return blocks
+
+
+async def _addon_send_effects(state: dict, ws, addon, out: dict) -> None:
+    target = ws if ws is not None else state.get("active_ws")
+    if target is None:
+        return
+    if out.get("notice"):
+        try:
+            await target.send_json({"type": "addon_notice", "addon_id": addon.id,
+                                    "name": addon.name, "text": out["notice"]})
+        except Exception:
+            pass
+    if out.get("sound"):
+        try:
+            await target.send_json({"type": "addon_sound", "addon_id": addon.id,
+                                    "src": out["sound"]})
+        except Exception:
+            pass
+    if out.get("panel"):
+        await _addon_send_panel(state, target, addon, open_=bool(out.get("open")))
+
+
+async def _addon_send_panel(state: dict, ws, addon, open_: bool = False) -> None:
+    from services import addon_runtime as _art
+    try:
+        tree = await asyncio.to_thread(_art.render_panel, PROJECT_ROOT, addon, state)
+        msg = {"type": "addon_panel", "addon_id": addon.id, "name": addon.name, "panel": tree}
+        if open_:
+            msg["open"] = True
+        await ws.send_json(msg)
+    except Exception as e:
+        print(f"[addons] {addon.id}: панель: {type(e).__name__}: {e}")
+
+
+def _addon_last_reply(state: dict) -> str:
+    try:
+        for m in reversed(state["history"].get_last_n(6)):
+            if m.get("role") == "assistant" and isinstance(m.get("content"), str):
+                return m["content"]
+    except Exception:
+        pass
+    return ""
+
+
+def _addon_turn_start(state: dict, user_text: str) -> None:
+    from services import addon_events as _aev
+    _addon_turn_cancelled(state, "interrupted")
+    state["addon_turn_seq"] = int(state.get("addon_turn_seq") or 0) + 1
+    state["addon_turn_open"] = state["addon_turn_seq"]
+    _aev.emit("turn_start", state=state, data={"turn_id": state["addon_turn_seq"]},
+              turn={"user_text": user_text or ""})
+
+
+def _addon_turn_end_soon(state: dict, ws, user_text: str) -> None:
+    from services import addon_events as _aev
+    turn_id = state.pop("addon_turn_open", None)
+    _aev.emit("turn_end", state=state, data={"turn_id": turn_id},
+              turn={"user_text": user_text or "", "reply_text": _addon_last_reply(state)})
+
+
+def _addon_turn_cancelled(state: dict, reason: str) -> None:
+    turn_id = state.pop("addon_turn_open", None)
+    if turn_id is None:
+        return
+    try:
+        from services import addon_events as _aev
+        _aev.emit("turn_cancelled", state=state, data={"turn_id": turn_id, "reason": reason})
+    except Exception:
+        pass
+
+
+async def _addon_command(s: dict, ws, text: str) -> bool:
+    from services import addon_api as _aapi
+    from services import addon_runtime as _art
+    head, _, rest = (text or "").strip().partition(" ")
+    name = head.lstrip("/").lower()
+    if not _aapi.COMMAND_NAME.fullmatch(name):
+        return False
+    owner = None
+    for a, perms in _addon_code_addons(_aapi.PERM_COMMANDS):
+        if any(c["name"] == name for c in a.api.commands):
+            owner = (a, perms)
+            break
+    if owner is None:
+        return False
+    a, perms = owner
+    msg = {"type": "addon_command", "addon_id": a.id, "name": a.name, "command": name}
+    try:
+        res = await asyncio.to_thread(_art.call, PROJECT_ROOT, a, _aapi.KIND_COMMAND, name,
+                                      state=s, perms=perms, extra={"args": {"text": rest.strip()}})
+    except Exception as e:
+        res = None
+        print(f"[addons] {a.id}: /{name}: {type(e).__name__}: {e}")
+    if res is None or not res.ok or res.effects is None:
+        msg.update(reply="Команда не сработала. Подробности — в журнале аддона "
+                         "(кнопка «Аддоны» сбоку окна).", error=True)
+        await ws.send_json(msg)
+        return True
+    out = _art.apply_effects(PROJECT_ROOT, a, res.effects, s)
+    msg["reply"] = out.get("reply") or ""
+    msg.update({k: v for k, v in _addon_asks_out(out).items() if k != "sound" and k != "open"})
+    await ws.send_json(msg)
+    await _addon_send_effects(s, ws, a, out)
+    return True
+
+
+def _addon_input_any() -> bool:
+    try:
+        from services import addon_api as _aapi
+        from services import addons as _addons
+        perms = {_aapi.PERM_INPUT_FILTER, _aapi.PERM_INTERACTIONS, *_aapi.INPUT_HOOK_PERMS}
+        return any(perms & set(a.api.declared) for a in _addons.enabled_addons(PROJECT_ROOT))
+    except Exception:
+        return False
+
+
+def _addon_input_process(state: dict, text: str, image: bool):
+    try:
+        from services import addon_input as _ai
+        return _ai.process(PROJECT_ROOT, state, text, image=image)
+    except Exception as e:
+        print(f"[addons] ввод не обработан: {type(e).__name__}: {e}")
+        return None
+
+
+def _input_meta(msg: dict, model_text: str, said_text: str) -> None:
+    if model_text and model_text != said_text:
+        msg["input"] = {"model": model_text}
+
+
+def _input_wire(messages: list[dict]) -> list[dict]:
+    last_ai = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"),
+                  default=-1)
+    out = list(messages)
+    for i in range(last_ai + 1, len(out)):
+        m = out[i]
+        meta = m.get("input") if isinstance(m.get("input"), dict) else None
+        if m.get("role") != "user" or not meta or not isinstance(meta.get("model"), str):
+            continue
+        content = m.get("content")
+        if isinstance(content, list):
+            parts = [p for p in content if not (isinstance(p, dict) and p.get("type") == "text")]
+            content = parts + [{"type": "text", "text": meta["model"]}]
+        else:
+            content = meta["model"]
+        out[i] = {**m, "content": content}
+    return out
+
+
+def _addon_code_addons_any() -> bool:
+    try:
+        from services import addon_runtime as _art
+        from services import addons as _addons
+        return _art.available() and any(
+            a.api.code for a in _addons.enabled_addons(PROJECT_ROOT))
+    except Exception:
+        return False
+
+
+def _addon_ui_state() -> dict | None:
+    try:
+        return _get_state()
+    except Exception:
+        return None
+
+
+def _addon_output_pipe(state: dict | None, zone: str = "session"):
+    try:
+        from services import addon_output as _ao
+        return _ao.build(PROJECT_ROOT, state, zone=zone)
+    except Exception as e:
+        print(f"[addons] фильтр ответа не собран: {type(e).__name__}: {e}")
+        return None
+
+
+def _addon_transcript_hook(char_name: str):
+    from services import addon_input as _ain
+    from services import addon_zone as _azone
+    ch = _state.get("character") if _state else None
+    gender = "female"
+    if ch is not None and (getattr(ch, "name", "") or "") == (char_name or ""):
+        gender = getattr(ch, "gender", "") or "female"
+    return _ain.transcript_hook(PROJECT_ROOT, _azone.current(), char_name, gender)
+
+
+def _addon_output_text(state: dict | None, text: str, *, hooks: bool = True) -> str:
+    if not text:
+        return text
+    pipe = _addon_output_pipe(state)
+    if pipe is None:
+        return text
+    out = pipe.text(text) if hooks else pipe.filter_text(text)
+    pipe.report()
+    return out
+
+
+@app.post("/api/widgets/field")
+async def widgets_field_endpoint(payload: dict):
+    from services import widget_field as _wf
+    payload = payload if isinstance(payload, dict) else {}
+    try:
+        got = _wf.report(payload.get("character"), payload.get("open"), payload.get("expanded"))
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, **got}
+
+
+@app.post("/api/widgets/layout")
+async def widgets_layout_endpoint(payload: dict):
+    from services import widget_layout as _wl
+    try:
+        _wl.answer(payload if isinstance(payload, dict) else {})
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True}
+
+
+def _note_records(state: dict | None) -> dict | None:
+    mem = (state or {}).get("memory")
+    if mem is None:
+        return None
+    return {r.record_id: r for r in list(getattr(mem, "records", None) or [])
+            if r.type == "заметка" and r.record_id}
+
+
+def _note_view(rec) -> dict:
+    from tools import notes as _nt
+    out = {"id": rec.record_id, "title": str(rec.title or ""),
+           "text": str((rec.details or {}).get("text") or "")}
+    if _nt.is_shared(rec):
+        out.update(shared=True, rev=_nt.note_rev(rec))
+    return out
+
+
+def _base_widgets_payload(state: dict | None) -> dict:
+    from services import addon_runtime as _art
+    from services import base_widgets as _bw
+    from tools import notes as _nt
+    from tools import timer as _tm
+    cid = _art.character_id_of(state)
+    client = (state or {}).get("client")
+    room = bool(cid) and bool(getattr(getattr(client, "backend", None), "has_room", False))
+    data = _bw.state(cid)
+    if not room:
+        data["images"] = []
+    records = _note_records(state) if cid else None
+    shown = [records[rid] for rid in data["notes"] if records and rid in records]
+    data["notes"] = [_note_view(r) for r in shown]
+    mem = (state or {}).get("memory") if cid else None
+    if records is not None:
+        data["note_ids"] = list(records)
+        data["shared_closed"] = [{"id": r.record_id, "title": str(r.title or "")}
+                                 for r in _nt.closed_shared(mem, {r.record_id for r in shown})]
+    data["timers"] = [_tm.timer_view(r) for r in _tm.field_timers(mem)] if mem is not None else []
+    return {"character": cid,
+            "limits": {**_bw.limits(), **_tm.limits(), "note_text": _nt.MAX_NOTE_CHARS},
+            **data}
+
+
+async def _push_base_widgets(state: dict | None, ws, open_id: str = "") -> None:
+    if ws is None:
+        return
+    try:
+        payload = await asyncio.to_thread(_base_widgets_payload, state)
+        await ws.send_json({"type": "base_widgets",
+                            "open": [open_id] if open_id else [], **payload})
+    except Exception as e:
+        print(f"[widgets] состояние не ушло в окно: {type(e).__name__}: {e}")
+
+
+def _timer_widget_change(state: dict | None, op: str, payload: dict) -> str:
+    from services import base_widgets as _bw
+    from tools import timer as _tm
+    mem = (state or {}).get("memory")
+    wid = ""
+    try:
+        if op == "timer_start":
+            if mem is None:
+                raise _tm.TimerError("память персонажа недоступна — таймер не поставить")
+            fresh = _tm.start_by_user(mem, payload.get("seconds"), payload.get("label"))
+            wid = _tm.timer_widget_id(fresh.record_id)
+        else:
+            rec = _tm.find_timer(mem, payload.get("id")) if mem is not None else None
+            if rec is None:
+                raise _tm.TimerError("такого таймера на поле уже нет")
+            if op == "timer_add":
+                _tm.timer_add_time(rec)
+            elif op == "timer_close":
+                _tm.timer_close(rec)
+            else:
+                wid = _tm.timer_widget_id(_tm.timer_again(mem, rec).record_id)
+    except _tm.TimerError as e:
+        raise _bw.WidgetError(str(e)) from None
+    try:
+        _save_memory()
+    except Exception as e:
+        print(f"[timer] save failed: {type(e).__name__}: {e}")
+    return wid
+
+
+NOTE_SAVE_DELAY_S = 4.0
+_note_save_lock = threading.Lock()
+_note_save: dict = {"timer": None, "memory": None}
+
+
+def _save_note_later(state: dict | None) -> None:
+    with _note_save_lock:
+        if _note_save["timer"] is not None:
+            _note_save["timer"].cancel()
+        timer = threading.Timer(NOTE_SAVE_DELAY_S, _flush_note_save)
+        timer.daemon = True
+        _note_save.update(timer=timer, memory=(state or {}).get("memory"))
+        timer.start()
+
+
+def _flush_note_save() -> None:
+    with _note_save_lock:
+        timer, memory = _note_save["timer"], _note_save["memory"]
+        _note_save.update(timer=None, memory=None)
+    if timer is not None:
+        timer.cancel()
+    if memory is None or _get_state().get("memory") is not memory:
+        return
+    try:
+        _save_memory()
+    except Exception as e:
+        print(f"[notes] save failed: {type(e).__name__}: {e}")
+
+
+def _shared_note_change(state: dict | None, op: str, payload: dict) -> str:
+    from services import base_widgets as _bw
+    from tools import notes as _nt
+    mem = (state or {}).get("memory")
+    if mem is None:
+        raise _bw.WidgetError("память персонажа недоступна")
+    cid = str((state or {}).get("character_id") or "")
+    wid = ""
+    try:
+        if op in ("shared_add", "shared_open"):
+            made = op == "shared_add"
+            rec = _nt.user_new(mem) if made else _nt.find_shared(mem, payload.get("id"))
+            try:
+                _bw.note_show(cid, rec.record_id, alive=set(_note_records(state) or {}))
+            except _bw.WidgetError:
+                if made:
+                    mem.records.remove(rec)
+                raise _bw.WidgetError("заметок на поле уже слишком много — "
+                                      "лишнюю можно закрыть крестиком") from None
+            wid = _bw.note_widget_id(rec.record_id)
+        elif op == "shared_title":
+            _nt.user_rename(mem, payload.get("id"), payload.get("title"))
+        elif not _nt.user_edit(mem, payload.get("id"), payload.get("text"), payload.get("base")):
+            return ""
+    except _nt.NoteError as e:
+        raise _bw.WidgetError(str(e)) from None
+    _save_note_later(state)
+    return wid
+
+
+def _base_widgets_change(state: dict | None, payload: dict) -> dict:
+    from services import base_widgets as _bw
+    data = _base_widgets_payload(state)
+    cid = data["character"]
+    if not cid:
+        return {"ok": False, "error": "персонаж не выбран", **data}
+    if str(payload.get("character") or "") != cid:
+        return {"ok": False, "error": "персонаж сменился", **data}
+    op, num = str(payload.get("op") or ""), payload.get("id")
+    wid = ""
+    try:
+        if op == "counter_add":
+            wid = _bw.widget_id(_bw.COUNTER, _bw.counter_add(cid, payload.get("title"))["id"])
+        elif op == "counter_step":
+            _bw.counter_step(cid, num, payload.get("delta"))
+        elif op == "counter_title":
+            _bw.counter_title(cid, num, payload.get("title"))
+        elif op == "counter_close":
+            _bw.counter_close(cid, num)
+        elif op == "counter_restore":
+            wid = _bw.widget_id(_bw.COUNTER, _bw.counter_restore(cid, num)["id"])
+        elif op == "image_close":
+            _bw.image_close(cid, num)
+        elif op == "note_close":
+            _bw.note_close(cid, num)
+            from tools import notes as _nt
+            mem = (state or {}).get("memory")
+            if mem is not None and _nt.user_closed(mem, num):
+                _save_note_later(state)
+            _flush_note_save()
+        elif op in ("shared_add", "shared_open", "shared_edit", "shared_title"):
+            wid = _shared_note_change(state, op, payload)
+        elif op in ("timer_start", "timer_add", "timer_close", "timer_again"):
+            wid = _timer_widget_change(state, op, payload)
+        else:
+            raise _bw.WidgetError("неизвестное действие")
+    except _bw.WidgetError as e:
+        return {"ok": False, "error": str(e), **_base_widgets_payload(state)}
+    out = {"ok": True, **_base_widgets_payload(state)}
+    if wid:
+        out["id"] = wid
+    return out
+
+
+@app.get("/api/widgets/base")
+async def widgets_base_endpoint():
+    state = _addon_ui_state()
+    return {"ok": True, **await asyncio.to_thread(_base_widgets_payload, state)}
+
+
+@app.post("/api/widgets/base")
+async def widgets_base_change_endpoint(payload: dict):
+    payload = payload if isinstance(payload, dict) else {}
+    return await asyncio.to_thread(_base_widgets_change, _addon_ui_state(), payload)
+
+
+@app.get("/api/widgets/base/image")
+async def widgets_base_image_endpoint(path: str = ""):
+    from services import addon_runtime as _art
+    from services import base_widgets as _bw
+    cid = _art.character_id_of(_addon_ui_state())
+    try:
+        fp, _rel = await asyncio.to_thread(_bw.image_file, cid, path)
+    except _bw.WidgetError:
+        return Response(status_code=404)
+    return FileResponse(fp, media_type=_bw.IMAGE_TYPES[fp.suffix.lower()],
+                        headers={"X-Content-Type-Options": "nosniff",
+                                 "Cache-Control": "no-cache",
+                                 "Content-Security-Policy":
+                                     "default-src 'none'; style-src 'unsafe-inline'; "
+                                     "img-src data:; font-src data:; sandbox"})
+
+
+@app.get("/api/addons/ui")
+async def addons_ui_endpoint():
+    from services import addon_api as _aapi
+    from services import addon_runtime as _art
+    from services import addons as _addons
+    markup, taken, transform = [], {}, []
+    for a in _addons.enabled_addons(PROJECT_ROOT):
+        granted = _addons.granted_permissions(PROJECT_ROOT, a)
+        if _aapi.PERM_TRANSFORM in granted and a.api.transform:
+            transform.append(dict(a.api.transform, addon_id=a.id))
+        if _aapi.PERM_MARKUP not in granted:
+            continue
+        for rule in a.api.markup:
+            if rule["marker"] in taken:
+                _addons._warn_once(f"{a.id}: маркер {rule['marker']} уже у {taken[rule['marker']]}")
+                continue
+            taken[rule["marker"]] = a.id
+            markup.append(dict(rule, addon_id=a.id))
+    commands, owners = [], {}
+    for a, _perms in _addon_code_addons(_aapi.PERM_COMMANDS):
+        for c in a.api.commands:
+            if c["name"] in owners:
+                _addons._warn_once(f"{a.id}: команда /{c['name']} уже у {owners[c['name']]}")
+                continue
+            owners[c["name"]] = a.id
+            commands.append(dict(c, addon_id=a.id, addon_name=a.name))
+    panels = []
+    state = _addon_ui_state()
+    for a, _perms in _addon_code_addons(_aapi.PERM_PANEL):
+        tree = await asyncio.to_thread(_art.render_panel, PROJECT_ROOT, a, state)
+        if tree is not None:
+            panels.append({"addon_id": a.id, "name": a.name, "panel": tree})
+    try:
+        from services import addon_input as _ai
+        interactions = await asyncio.to_thread(_ai.ui_payload, PROJECT_ROOT, state)
+    except Exception as e:
+        print(f"[addons] действия для окна не собраны: {type(e).__name__}: {e}")
+        interactions = []
+    return {"markup": markup, "panels": panels, "commands": commands, "transform": transform,
+            "interactions": interactions}
+
+
+@app.post("/api/addons/{addon_id}/action")
+async def addons_action_endpoint(addon_id: str, payload: dict):
+    from services import addon_api as _aapi
+    from services import addon_runtime as _art
+    from services import addons as _addons
+    payload = payload or {}
+    name = str(payload.get("action") or "")
+    args = payload.get("args") or {}
+    if not _aapi.HANDLER_NAME.fullmatch(name):
+        return {"ok": False, "error": "плохое имя действия"}
+    if not isinstance(args, dict) or len(json.dumps(args, ensure_ascii=False).encode("utf-8")) > _aapi.MAX_ARGS_BYTES:
+        return {"ok": False, "error": "аргументы действия — объект до 1 КБ"}
+    addon = _addons.enabled_addon(PROJECT_ROOT, addon_id)
+    if addon is None:
+        return {"ok": False, "error": "аддон выключен"}
+    perms = _addons.granted_permissions(PROJECT_ROOT, addon)
+    if _aapi.PERM_PANEL not in perms:
+        return {"ok": False, "error": "у аддона нет панели"}
+    return await _addon_run_action(addon, perms, name, args)
+
+
+async def _addon_run_action(addon, perms: set, name: str, args: dict) -> dict:
+    from services import addon_api as _aapi
+    from services import addon_runtime as _art
+    state = _addon_ui_state()
+    res = await asyncio.to_thread(_art.call, PROJECT_ROOT, addon, _aapi.KIND_ACTION, name,
+                                  state=state, perms=perms, extra={"args": args})
+    if res is None:
+        return {"ok": False, "error": f"у аддона нет действия {name}"}
+    if not res.ok:
+        return {"ok": False, "error": "действие аддона не сработало (подробности — в журнале аддона)"}
+    out = _art.apply_effects(PROJECT_ROOT, addon, res.effects, state)
+    tree = None
+    if _aapi.PERM_PANEL in perms:
+        tree = await asyncio.to_thread(_art.render_panel, PROJECT_ROOT, addon, state)
+    return {"ok": True, "notice": out["notice"], "panel": tree, **_addon_asks_out(out)}
+
+
+def _addon_asks_out(out: dict) -> dict:
+    keys = {"sound": "sound", "open": "open", "dialog": "dialog", "export": "export",
+            "import": "import", "say": "say"}
+    return {k: out[src] for k, src in keys.items() if out.get(src)}
+
+
+@app.post("/api/addons/{addon_id}/answer")
+async def addons_answer_endpoint(addon_id: str, payload: dict):
+    from services import addon_api as _aapi
+    from services import addon_runtime as _art
+    from services import addons as _addons
+    payload = payload or {}
+    token = str(payload.get("token") or "")
+    addon = _addons.enabled_addon(PROJECT_ROOT, addon_id)
+    if addon is None:
+        return {"ok": False, "error": "аддон выключен"}
+    if payload.get("cancel"):
+        _art.drop_ask(addon.id, token)
+        return {"ok": True}
+    state = _addon_ui_state()
+    ask, why = _art.take_ask(addon.id, token, _art.character_id_of(state))
+    if ask is None:
+        return {"ok": False, "error": why}
+    patch, why = _aapi.check_answer(ask, payload)
+    if patch is None:
+        _art.journal(PROJECT_ROOT, addon.id, f"ответ на «{ask['action']}» не принят: {why}")
+        return {"ok": False, "error": why}
+    perms = _addons.granted_permissions(PROJECT_ROOT, addon)
+    return await _addon_run_action(addon, perms, ask["action"], dict(ask.get("args") or {}, **patch))
+
+
+@app.get("/api/addons/{addon_id}/asset/{path:path}")
+async def addons_asset_endpoint(addon_id: str, path: str):
+    from services import addon_api as _aapi
+    from services import addons as _addons
+    addon = _addons.enabled_addon(PROJECT_ROOT, addon_id)
+    if addon is None or _aapi.check_asset(path):
+        return Response(status_code=404)
+    fp = _addons.addon_path(addon, path)
+    if fp is None or not fp.is_file() or fp.stat().st_size > _aapi.MAX_ASSET_BYTES:
+        return Response(status_code=404)
+    media = _aapi.ASSET_TYPES["." + path.rsplit(".", 1)[-1]]
+    return FileResponse(fp, media_type=media,
+                        headers={"X-Content-Type-Options": "nosniff",
+                                 "Cache-Control": "no-cache"})
+
+
+@app.get("/api/addons/{addon_id}/log")
+async def addons_log_endpoint(addon_id: str, lines: int = 200):
+    from services import addon_runtime as _art
+    from services import addons as _addons
+    if _addons.find(PROJECT_ROOT, addon_id) is None:
+        return {"ok": False, "error": "нет такого аддона"}
+    p = _art.log_path(PROJECT_ROOT, addon_id)
+    try:
+        text = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
+    except OSError:
+        text = ""
+    n = max(1, min(int(lines or 200), 1000))
+    return {"ok": True, "lines": text.splitlines()[-n:]}
+
+
+@app.get("/api/addons/{addon_id}/settings")
+async def addons_settings_get_endpoint(addon_id: str):
+    from services import addon_state as _ast
+    from services import addons as _addons
+    addon = _addons.find(PROJECT_ROOT, addon_id)
+    if addon is None:
+        return {"ok": False, "error": "нет такого аддона"}
+    return {"ok": True, "settings": addon.api.settings,
+            "values": _ast.settings_values(PROJECT_ROOT, addon)}
+
+
+@app.post("/api/addons/{addon_id}/settings")
+async def addons_settings_set_endpoint(addon_id: str, payload: dict):
+    from services import addon_state as _ast
+    from services import addons as _addons
+    addon = _addons.find(PROJECT_ROOT, addon_id)
+    if addon is None:
+        return {"ok": False, "error": "нет такого аддона"}
+    values = (payload or {}).get("values")
+    if not isinstance(values, dict):
+        return {"ok": False, "error": "values — объект"}
+    try:
+        return {"ok": True, "values": _ast.set_settings(PROJECT_ROOT, addon, values)}
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+
+
 @app.get("/api/addons")
 async def addons_list_endpoint():
     from services import addons as _addons
-    return {"addons": _addons.list_for_api(PROJECT_ROOT)}
+    return {"addons": _addons.list_for_api(PROJECT_ROOT),
+            "allow_dangerous": _addons.dangerous_allowed(PROJECT_ROOT)}
+
+
+@app.post("/api/addons/policy")
+async def addons_policy_endpoint(payload: dict):
+    from services import addon_runtime as _art
+    from services import addons as _addons
+    allow = bool((payload or {}).get("allow_dangerous"))
+    _addons.set_dangerous_allowed(PROJECT_ROOT, allow)
+    for a in _addons.discover(PROJECT_ROOT):
+        if _addons.dangerous_ids(a):
+            _art.reset(a.id)
+    await _apply_addon_content("опасные разрешения " + ("разрешены" if allow else "выключены"))
+    return {"ok": True, "allow_dangerous": allow}
 
 
 async def _apply_addon_content(reason: str) -> None:
@@ -5286,6 +6234,13 @@ async def _apply_addon_content(reason: str) -> None:
         print(f"[addons] {reason}: состояние недоступно, каталог не перечитан: {e}")
         return
     s.pop("scenario_catalog", None)
+    if s.get("memory") is not None:
+        s["memory"]._registry = None
+    try:
+        from services import addon_events as _aev
+        _aev.invalidate()
+    except Exception:
+        pass
     catalog = s.get("drawing_catalog")
     if catalog is None:
         return
@@ -5333,8 +6288,29 @@ async def addons_install_endpoint(payload: dict):
 @app.post("/api/addons/{addon_id}")
 async def addons_toggle_endpoint(addon_id: str, payload: dict):
     from services import addons as _addons
-    enabled = bool((payload or {}).get("enabled"))
-    state = _addons.set_enabled(PROJECT_ROOT, addon_id, enabled)
+    payload = payload or {}
+    enabled = bool(payload.get("enabled"))
+    accept = payload.get("accept")
+    if accept is not None and not isinstance(accept, list):
+        accept = None
+    try:
+        state = _addons.set_enabled(PROJECT_ROOT, addon_id, enabled, accept=accept,
+                                    risks_ack=payload.get("risks_ack") is True)
+    except _addons.DangerousOff:
+        return {"ok": False, "addon": addon_id, "dangerous_off": True,
+                "error": "Аддон просит опасное разрешение. Сначала разрешите опасные "
+                         "разрешения выше, в этом же разделе."}
+    except _addons.ConsentRequired as e:
+        return {"ok": False, "addon": addon_id, "needs_consent": True,
+                "permissions": [p.as_dict() for p in e.permissions]}
+    except _addons.AddonBroken as e:
+        return {"ok": False, "addon": addon_id, "errors": e.errors,
+                "error": "Аддон с ошибками в манифесте не включается."}
+    try:
+        from services import addon_runtime as _art
+        _art.reset(addon_id)
+    except Exception:
+        pass
     try:
         _addons.apply_rating_ceiling(_get_state()["config"], PROJECT_ROOT)
     except Exception as e:
@@ -7194,6 +8170,47 @@ def _is_skip_reply(text: str) -> bool:
         (text or "").strip(), _re.IGNORECASE))
 
 
+def _timer_fire_event(r, now: float) -> dict:
+    d = r.details or {}
+    fire_at = float(d.get("fire_at") or 0.0)
+    late = (now - fire_at) > 180
+    label = d.get("description") or "таймер"
+    from tools.timer import duration_words as _duration_words
+    dur = d.get("duration_min")
+    dur_h = _duration_words(dur) if isinstance(dur, (int, float)) else ""
+    by_user = d.get("started_by") == "user"
+    whose = "таймер" if by_user else "твой таймер"
+    if not by_user:
+        origin = ""
+    elif d.get("restarted"):
+        origin = " Этот таймер ⟪Господин⟫ ⟪сам⟫ запустил заново на поле виджетов."
+    else:
+        origin = " Этот таймер ⟪Господин⟫ ⟪сам⟫ поставил на поле виджетов."
+    if late:
+        trigger = (f"(Служебное: {whose} «{label}»"
+                   f"{f' на {dur_h}' if dur_h else ''} сработал ещё "
+                   f"{int((now - fire_at) // 60)} мин назад — тебя/⟪его⟫ не "
+                   f"было рядом.{origin} Скажи об этом коротко и по делу, в "
+                   f"своём тоне, в контексте разговора, если он идёт.)")
+    else:
+        trigger = (f"(Служебное: только что сработал {whose} "
+                   f"«{label}»{f' на {dur_h}' if dur_h else ''}.{origin} "
+                   f"Панельку ⟪он⟫ уже видит. Прокомментируй коротко в "
+                   f"контексте текущего разговора — одна-две фразы, "
+                   f"по делу и в своём тоне.)")
+    card_title = f"Таймер: {label}" + (f" ({dur_h})" if dur_h else "")
+    if late:
+        card_title += f" — сработал {int((now - fire_at) // 60)} мин назад"
+    ev = {
+        "kind": "timer",
+        "trigger": trigger,
+        "late": late,
+        "card": {"type": "reminder_card", "record_id": r.record_id,
+                 "kind": "one_shot", "title": card_title},
+    }
+    return ev
+
+
 async def _timer_watcher() -> None:
     while True:
         try:
@@ -7223,34 +8240,11 @@ async def _timer_watcher() -> None:
                     _save_memory()
                 except Exception:
                     pass
-                late = (now - fire_at) > 180
-                label = d.get("description") or "таймер"
-                dur = d.get("duration_min")
-                dur_h = (f"{int(dur)} мин" if isinstance(dur, (int, float))
-                         and dur == int(dur) else f"{dur:g} мин"
-                         if isinstance(dur, (int, float)) else "")
-                if late:
-                    trigger = (f"(Служебное: твой таймер «{label}»"
-                               f"{f' на {dur_h}' if dur_h else ''} сработал ещё "
-                               f"{int((now - fire_at) // 60)} мин назад — тебя/⟪его⟫ не "
-                               f"было рядом. Скажи об этом коротко и по делу, в "
-                               f"своём тоне, в контексте разговора, если он идёт.)")
-                else:
-                    trigger = (f"(Служебное: только что сработал твой таймер "
-                               f"«{label}»{f' на {dur_h}' if dur_h else ''}. "
-                               f"Панельку ⟪он⟫ уже видит. Прокомментируй коротко в "
-                               f"контексте текущего разговора — одна-две фразы, "
-                               f"по делу и в своём тоне.)")
-                card_title = f"Таймер: {label}" + (f" ({dur_h})" if dur_h else "")
-                if late:
-                    card_title += f" — сработал {int((now - fire_at) // 60)} мин назад"
-                ev = {
-                    "kind": "timer",
-                    "trigger": trigger,
-                    "late": late,
-                    "card": {"type": "reminder_card", "record_id": r.record_id,
-                             "kind": "one_shot", "title": card_title},
-                }
+                ev = _timer_fire_event(r, now)
+                from tools.timer import timer_widget_id as _timer_wid
+                await _push_base_widgets(
+                    s, s.get("active_ws"),
+                    "" if d.get("field_closed") else _timer_wid(r.record_id))
                 await _interject_event(s, s.get("active_ws"), ev)
             await _self_wake_tick(s, now)
         except Exception as e:
@@ -7408,9 +8402,9 @@ async def _interject_once(state: dict, ws, ev: dict) -> None:
                 spec=ContextSpec.interjection(),
                 current_outfit_label=_get_current_outfit_label(state),
             )
-            return state["client"].chat(
+            return _addon_output_text(state, state["client"].chat(
                 messages=msgs, system=sysp, thinking=False,
-                label=f"Interjection [{ev.get('kind')}]"), None
+                label=f"Interjection [{ev.get('kind')}]", addon_zone="session")), None
 
         lifecycle = get_lifecycle()
         try:
@@ -7521,9 +8515,10 @@ async def _maybe_morning_brief(state: dict, ws) -> None:
                 state["persona"], memory=state["memory"],
                 spec=ContextSpec.morning_brief(),
             )
-            return state["client"].chat(
+            return _addon_output_text(state, state["client"].chat(
                 messages=[{"role": "user", "content": trigger}],
-                system=sysp, thinking=False, label="Утренняя сводка")
+                system=sysp, thinking=False, label="Утренняя сводка",
+                addon_zone="session"))
 
         lifecycle = get_lifecycle()
         try:
@@ -7675,7 +8670,7 @@ async def _dispatch_proactive_decision(state: dict, ws, loop,
             char_name=state["character"].name,
         ):
             toks.append(token)
-        return "".join(toks)
+        return _addon_output_text(state, "".join(toks))
 
     lifecycle = get_lifecycle()
     try:
@@ -8506,6 +9501,8 @@ async def select_character(char_id: str, payload: dict | None = None):
     if s["history"].messages:
         await _drop_session(s, reason="смена персонажа")
 
+    await asyncio.to_thread(_flush_note_save)
+
     old_id = s.get("character_id")
     if old_id and old_id != char_id:
         store.unload(old_id)
@@ -8943,6 +9940,7 @@ async def list_models():
             "ctx_current": ctx_now,
             "ctx_default": int(spec.get("ctx") or 0),
             "experimental": bool(spec.get("experimental")),
+            "cloud": bool(spec.get("remote")),
         }
         group = _setup_mod.group_models(key)
         if group:
@@ -9087,8 +10085,9 @@ async def _apply_model_switch(s: dict, choice: str) -> dict:
 
 @app.get("/api/models/presets")
 async def list_model_presets():
-    from config import (LLM_MODELS, LLM_PRESETS, PRESET_ORDER, model_label,
-                        resolve_ctx_step, resolve_preset)
+    from config import (LLM_MODELS, LLM_PRESETS, PRESET_ORDER, is_remote_choice,
+                        model_label, persisted_model_choice, resolve_ctx_step,
+                        resolve_preset)
     from services import setup as _setup_mod
     from services import machine_fit as _mf
     s = _get_state()
@@ -9133,18 +10132,25 @@ async def list_model_presets():
             entry["reasoning_mode"] = p["reasoning_mode"]
             entry["speed"] = int(p.get("speed") or 0)
         else:
-            cur = cfg.llm.model_choice
-            if cur in LLM_MODELS:
-                entry["current"] = {**_model_block(cur, overrides.get(cur)),
+            local = cfg.llm.model_choice
+            if is_remote_choice(local):
+                local = persisted_model_choice(cfg)
+            if local in LLM_MODELS:
+                entry["current"] = {**_model_block(local, overrides.get(local)),
                                     "reasoning_mode": cfg.llm.reasoning_mode}
         presets.append(entry)
-    return {"current": resolve_preset(cfg), "machine": machine, "presets": presets}
+    out = {"current": resolve_preset(cfg), "machine": machine, "presets": presets}
+    cur = cfg.llm.model_choice
+    if cur in LLM_MODELS:
+        out["live"] = {**_model_block(cur, overrides.get(cur)),
+                       "reasoning_mode": cfg.llm.reasoning_mode}
+    return out
 
 
 @app.post("/api/model/preset")
 async def apply_model_preset(payload: dict):
-    from config import (LLM_MODELS, LLM_PRESETS, apply_model_choice, model_label,
-                        resolve_preset)
+    from config import (LLM_MODELS, LLM_PRESETS, apply_model_choice, is_remote_choice,
+                        model_label, persisted_model_choice, resolve_preset)
     from services import setup as _setup_mod
     s = _get_state()
     cfg = s["config"]
@@ -9153,11 +10159,17 @@ async def apply_model_preset(payload: dict):
     if p is None:
         return {"error": f"неизвестный пресет: {key!r}"}
     if not p.get("model"):
+        restart = False
+        if is_remote_choice(cfg.llm.model_choice):
+            r = await _apply_model_switch(s, persisted_model_choice(cfg))
+            if r.get("error"):
+                return r
+            restart = True
         cfg.llm.preset = key
         apply_and_save(cfg, {"llm.preset": key}, PROJECT_ROOT)
         print(f"[model] preset → {key}")
         return {"ok": True, "current": resolve_preset(cfg), "label": p["label"],
-                "restart": False}
+                "model_label": model_label(cfg.llm.model_choice), "restart": restart}
     mkey = p["model"]
     spec = LLM_MODELS[mkey]
     if spec["model"] and not (PROJECT_ROOT / spec["model"]).exists():
@@ -10648,7 +11660,7 @@ async def _handle_command(ws: WebSocket, cmd: str, s: dict, raw_text: str = ""):
             if RATING_ORDER.get(arg, 0) > RATING_ORDER.get(ceiling, 0):
                 await ws.send_json({"type": "system", "text":
                     f"🚫 Рейтинг {arg!r} недоступен (потолок «{ceiling}»). "
-                    f"Включите NSFW-аддон в настройках, чтобы поднять выше."})
+                    f"Включите NSFW-аддон на странице «Аддоны», чтобы поднять выше."})
                 return
             old = drawing.max_rating
             drawing.max_rating = arg
@@ -11125,6 +12137,7 @@ async def websocket_chat(ws: WebSocket):
             image_base64 = data.get("image")
             if not user_text and not image_base64:
                 continue
+            _from_app = data.get("origin") == "app"
 
             if s.get("character") is None:
                 try:
@@ -11138,7 +12151,7 @@ async def websocket_chat(ws: WebSocket):
                 continue
 
             user_text, image_base64 = await _collect_burst(
-                s, ws, user_text, image_base64, lifecycle)
+                s, ws, user_text, image_base64, lifecycle, first_app=_from_app)
 
             s["client"].reasoning_mode = s["config"].llm.reasoning_mode
 
@@ -11193,7 +12206,8 @@ async def websocket_chat(ws: WebSocket):
             if user_text and user_text.startswith("/"):
                 cmd = user_text.lower().split()[0]
                 try:
-                    await _handle_command(ws, cmd, s, raw_text=user_text)
+                    if not await _addon_command(s, ws, user_text):
+                        await _handle_command(ws, cmd, s, raw_text=user_text)
                 finally:
                     turn.release()
                 try:
@@ -11203,11 +12217,37 @@ async def websocket_chat(ws: WebSocket):
                 await _turn_idle(s, ws)
                 continue
 
+            _said_text = user_text
+            if user_text and not _from_app and _addon_input_any():
+                _inp = await asyncio.to_thread(_addon_input_process, s, user_text,
+                                               bool(image_base64))
+                if _inp is not None:
+                    if _inp.screen != _inp.typed:
+                        try:
+                            await ws.send_json({"type": "user_screen", "text": _inp.screen,
+                                                "parts": int(s.get("burst_parts") or 1)})
+                        except Exception:
+                            pass
+                    if _inp.intercepted:
+                        if _inp.reply:
+                            await ws.send_json({"type": "addon_command", "addon_id": _inp.by.id,
+                                                "name": _inp.by.name, "command": "",
+                                                "reply": _inp.reply})
+                        turn.release()
+                        try:
+                            await ws.send_json({"type": "done"})
+                        except Exception:
+                            pass
+                        await _turn_idle(s, ws)
+                        continue
+                    user_text, _said_text = _inp.model, _inp.history
+
             import time as _tt_mod
             s["turn_timings"] = {"t0": _tt_mod.monotonic()}
             _reply_cost(s, reset=True)
             s.pop("draw_guide_given", None)
             s["chat_turn_active"] = True
+            _addon_turn_start(s, _said_text)
             query_embedding = s["client"].embed(user_text or "изображение")
             is_new = len(s["history"].messages) == 0
             draw_requested = (drawing_available(s)
@@ -11278,7 +12318,8 @@ async def websocket_chat(ws: WebSocket):
                         user_text, _router_chat, nsfw_enabled=True, prefilter=False),
                 )
                 if _routed and _routed["is_image"] and _routed["is_nsfw"]:
-                    s["history"].add("user", user_text)
+                    s["history"].add("user", _said_text)
+                    _input_meta(s["history"].messages[-1], user_text, _said_text)
                     _flush_mood_marker(s)
                     _ack = await _loop.run_in_executor(
                         None, lambda: _generate_nsfw_ack(s, _routed["intent"]))
@@ -11486,6 +12527,8 @@ async def websocket_chat(ws: WebSocket):
 
             from persona.speech_guard import assistant_texts as _sg_texts
             _sg_recent = _sg_texts(s["history"].get_messages())
+            _addon_blocks = (await asyncio.to_thread(_addon_prompt_blocks, s, user_text)
+                             if _addon_code_addons_any() else [])
 
             system_prompt, turn_tail = build_prompt_parts(
                 s["persona"],
@@ -11511,6 +12554,7 @@ async def websocket_chat(ws: WebSocket):
                 scene_block=_scene_block,
                 recent_replies=_sg_recent,
                 wake_note=_wake.tail_note(s, gender_of(s["character"])),
+                addon_blocks=_addon_blocks,
             )
             if getattr(s["config"].llm, "remote_base", ""):
                 _note_static_drift(s, system_prompt)
@@ -11533,16 +12577,20 @@ async def websocket_chat(ws: WebSocket):
                 except Exception:
                     pass
             if image_base64:
+                _photo_url = await asyncio.get_running_loop().run_in_executor(
+                    None, _photo_data_url, image_base64)
                 user_content = [{
                     "type": "image_url",
-                    "image_url": {"url": _image_data_url(image_base64)},
+                    "image_url": {"url": _photo_url},
                 }]
-                if user_text:
-                    user_content.append({"type": "text", "text": user_text})
-                s["history"].add("user", user_text or "[изображение]")
+                if _said_text:
+                    user_content.append({"type": "text", "text": _said_text})
+                s["history"].add("user", _said_text or "[изображение]")
                 s["history"].messages[-1]["content"] = user_content
+                _input_meta(s["history"].messages[-1], user_text, _said_text)
             else:
-                s["history"].add("user", user_text)
+                s["history"].add("user", _said_text)
+                _input_meta(s["history"].messages[-1], user_text, _said_text)
             _stats_on_user_message(s)
             if _gestures.has_gesture(user_text):
                 _achievement_award(s, "gesture_first")
@@ -11628,6 +12676,7 @@ async def websocket_chat(ws: WebSocket):
                                    else [continuation_obs])
                 if _single:
                     msgs = _mood_inline.wire_history(msgs)
+                msgs = _input_wire(msgs)
                 from llm.llama_client import STREAM_RESET as _SR
                 from llm.llama_client import STREAM_SPLIT as _SP
                 nonlocal ui_segment, had_split
@@ -11671,6 +12720,7 @@ async def websocket_chat(ws: WebSocket):
                         s["memory"].pending_actions),
                     single_turn=_single,
                     on_mood_header=_on_mood_header if _single else None,
+                    output=_addon_output_pipe(s),
                 ):
                     if token is _SR:
                         seg, emitted, last_flush = "", 0, 0.0
@@ -11770,6 +12820,7 @@ async def websocket_chat(ws: WebSocket):
                     })
 
                 clean_response = strip_tool_calls(full_response)
+                clean_response = s["client"].backend.strip_tool_calls(clean_response)
                 clean_response = re.sub(
                     r"[一-鿿㐀-䶿　-〿]+",
                     "",
@@ -11780,6 +12831,7 @@ async def websocket_chat(ws: WebSocket):
                 if _single:
                     clean_response = _mood_inline.strip_headers(clean_response)
 
+                _nudges = bool(getattr(s["client"].backend, "tool_nudges", True))
                 _fake_snippet = None
                 _retry = None
                 _cg_turn = gender_of(s.get("character"))
@@ -11794,7 +12846,7 @@ async def websocket_chat(ws: WebSocket):
                             s["fake_image_action_seen"] = True
                             _retry = ("fake-action", _fake_snippet,
                                       _fake_action_nudge(_cg_turn, _delivered))
-                    if (_retry is None and "draw" not in _trace_names
+                    if (_retry is None and _nudges and "draw" not in _trace_names
                             and drawing_available(s)):
                         if _draw_trigger_in(user_text):
                             _m = _DRAW_REASK_RX.search(clean_response)
@@ -11806,7 +12858,7 @@ async def websocket_chat(ws: WebSocket):
                                   _last_assistant_text(s["history"]))):
                             _retry = ("draw-consent", (user_text or "").strip(),
                                       _consent_draw_nudge(_cg_turn))
-                    if (_retry is None and user_text
+                    if (_retry is None and _nudges and user_text
                             and "search_memory" not in _trace_names):
                         _m = _detect_memory_refusal(user_text, clean_response)
                         if _m:
@@ -11844,7 +12896,8 @@ async def websocket_chat(ws: WebSocket):
                         await ws.send_json({"type": "debug", "tag": "grammar",
                                             "data": {"before": clean_response,
                                                      "after": _polished}})
-                        clean_response = _polished
+                        clean_response = await asyncio.to_thread(
+                            _addon_output_text, s, _polished, hooks=False)
 
                 has_image_action = any(
                     a.get("kind") == "image"
@@ -11906,13 +12959,15 @@ async def websocket_chat(ws: WebSocket):
 
             await ws.send_json({"type": "done"})
             turn.release()
+            _addon_turn_end_soon(s, ws, _said_text)
 
             s["turn_busy"] = False
             await _drain_interjections(s, ws)
 
     except WebSocketDisconnect:
-        pass
+        _addon_turn_cancelled(s, "disconnect")
     except Exception as e:
+        _addon_turn_cancelled(s, "error")
         try:
             await ws.send_json({"type": "error", "text": str(e)})
         except Exception:

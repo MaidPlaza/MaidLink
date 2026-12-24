@@ -40,7 +40,21 @@ def enabled(client) -> bool:
 def session_budget(client) -> int:
     from memory.unified import EXTRACT_TOKEN_BUDGET
     own = int(getattr(getattr(client, "backend", None), "reflection_session_budget", 0) or 0)
-    return own or EXTRACT_TOKEN_BUDGET
+    if not own:
+        return EXTRACT_TOKEN_BUDGET
+    window = getattr(getattr(client, "config", None), "remote_window", 0)
+    if not isinstance(window, int) or window <= 0:
+        return own
+    from services.addon_mask import RATIO_WORST, RESERVE
+    return min(own, max(EXTRACT_TOKEN_BUDGET, int((window - RESERVE) / RATIO_WORST)))
+
+
+def _mask_room(client, messages):
+    if not callable(getattr(type(client), "mask_room", None)):
+        return None
+    from memory.conversation import estimate_tokens
+    total = sum(estimate_tokens(m.get("content") or "") for m in messages or [])
+    return client.mask_room(min(total, session_budget(client)), zone="reflection", worst=True)
 
 
 @dataclass
@@ -79,7 +93,8 @@ def build_prefix(persona, memory, messages: list[dict], *, client) -> SessionPre
     honorific = resolve_honorific(character)
     gender_hint = _gender_hint(character)
 
-    recent = tail_by_tokens(messages, session_budget(client))
+    recent = tail_by_tokens(messages, session_budget(client),
+                            room=_mask_room(client, messages))
     transcript = format_dialogue(recent, honorific, name)
 
     fmt = dict(char_name=name, honorific=honorific, gender_hint=gender_hint,

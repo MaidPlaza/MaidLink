@@ -380,6 +380,10 @@ def handle_cancel_reminder(args: dict, ctx: ToolContext) -> str:
     kind = target.details.get("kind", "one_shot")
     if ctx.debug:
         print(f"[cancel_reminder] {target.record_id} ({kind}): {priv(desc, 60)}")
+    if kind == "timer":
+        actions = getattr(ctx, "pending_actions", None)
+        if actions is not None:
+            actions.append({"kind": "base_widgets"})
     if kind == "recurring":
         return f"Отменено регулярное напоминание: «{desc}». Больше не напоминаю."
     return f"Отменено напоминание: «{desc}»."

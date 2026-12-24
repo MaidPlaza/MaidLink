@@ -201,29 +201,6 @@
   color: var(--chat-settings-sound-value-font-color);
 }
 
-.settings-nsfw {
-  padding: var(--chat-settings-nsfw-padding);
-  background: var(--chat-settings-nsfw-background);
-}
-.settings-nsfw-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.settings-nsfw-label {
-  font-family: var(--chat-settings-nsfw-label-font);
-  font-size: var(--chat-settings-nsfw-label-font-size);
-  color: var(--chat-settings-nsfw-label-font-color);
-}
-.settings-nsfw-hint {
-  margin-top: 6px;
-  font-family: var(--chat-settings-nsfw-hint-font);
-  font-size: var(--chat-settings-nsfw-hint-font-size);
-  color: var(--chat-settings-nsfw-hint-font-color);
-  opacity: var(--chat-settings-nsfw-hint-opacity);
-}
-
 .settings-drawing {
   padding: var(--chat-settings-drawing-padding);
   background: var(--chat-settings-drawing-background);
@@ -233,90 +210,6 @@
   font-size: var(--chat-settings-drawing-status-font-size);
   color: var(--chat-settings-drawing-status-font-color);
   opacity: var(--chat-settings-drawing-status-opacity);
-}
-
-.settings-addons {
-  background: var(--chat-settings-addons-background);
-}
-.settings-addons-item {
-  padding: var(--chat-settings-addons-item-padding);
-  border-bottom: var(--chat-settings-addons-item-border-bottom);
-}
-.settings-addons-item-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.settings-addons-label {
-  font-family: var(--chat-settings-addons-item-label-font);
-  font-size: var(--chat-settings-addons-item-label-font-size);
-  font-weight: var(--chat-settings-addons-item-label-font-weight);
-  color: var(--chat-settings-addons-item-label-font-color);
-}
-.settings-addons-hint {
-  font-family: var(--chat-settings-addons-hint-font);
-  font-size: var(--chat-settings-addons-hint-font-size);
-  color: var(--chat-settings-addons-hint-font-color);
-  opacity: var(--chat-settings-addons-hint-opacity);
-}
-.settings-addons-desc {
-  margin-top: 4px;
-}
-.settings-addons-empty {
-  padding: var(--chat-settings-addons-empty-padding);
-}
-.settings-addons-footnote {
-  margin-top: 6px;
-}
-.settings-addons-install {
-  padding: var(--chat-settings-addons-install-padding);
-}
-.settings-addons-drop {
-  padding: var(--chat-settings-addons-drop-padding);
-  border: var(--chat-settings-addons-drop-border);
-  border-radius: var(--chat-settings-addons-drop-border-radius);
-  background: var(--chat-settings-addons-drop-background);
-  color: var(--chat-settings-addons-drop-font-color);
-  font-size: var(--chat-settings-addons-drop-font-size);
-  text-align: center;
-}
-.settings-addons-drop.is-over {
-  border: var(--chat-settings-addons-drop-border-over);
-  background: var(--chat-settings-addons-drop-background-over);
-}
-.settings-addons-path {
-  display: flex;
-  gap: 6px;
-  margin-top: 4px;
-}
-.settings-addons-input {
-  flex: 1;
-  min-width: 0;
-  padding: var(--chat-settings-addons-input-padding);
-  border: var(--chat-settings-addons-input-border);
-  border-radius: var(--chat-settings-addons-input-border-radius);
-  background: var(--chat-settings-addons-input-background);
-  font-family: var(--chat-settings-addons-input-font);
-  font-size: var(--chat-settings-addons-input-font-size);
-  color: var(--chat-settings-addons-input-font-color);
-}
-.settings-addons-button {
-  padding: var(--chat-settings-addons-button-padding);
-  border: var(--chat-settings-addons-button-border);
-  border-radius: var(--chat-settings-addons-button-border-radius);
-  background: var(--chat-settings-addons-button-background);
-  font-size: var(--chat-settings-addons-button-font-size);
-  color: var(--chat-settings-addons-button-font-color);
-  cursor: pointer;
-}
-.settings-addons-note {
-  margin-top: 6px;
-  font-size: var(--chat-settings-addons-note-font-size);
-  color: var(--chat-settings-addons-note-font-color);
-}
-.settings-addons-note.is-ok {
-  color: var(--chat-settings-addons-note-font-color-ok);
 }
 
 .settings-protection-row {
@@ -361,15 +254,10 @@
   color: var(--chat-settings-protection-button-font-color);
   cursor: pointer;
 }
-.settings-protection-button.is-secondary {
-  border: var(--chat-settings-protection-button-secondary-border);
-  background: var(--chat-settings-protection-button-secondary-background);
-  color: var(--chat-settings-protection-button-secondary-font-color);
-}
-.settings-protection-button.is-cancel {
-  border: var(--chat-settings-protection-button-cancel-border);
-  background: var(--chat-settings-protection-button-cancel-background);
-  color: var(--chat-settings-protection-button-cancel-font-color);
+.settings-protection-button.settings-secondary-button {
+  border: var(--chat-settings-secondary-button-border);
+  background: var(--chat-settings-secondary-button-background);
+  color: var(--chat-settings-secondary-button-font-color);
 }
 .settings-cloud-wide {
   width: 220px;
@@ -388,11 +276,11 @@
 .settings-protection-code {
   padding: var(--chat-settings-protection-code-padding);
   border-top: var(--chat-settings-protection-code-border-top);
-  background: var(--chat-settings-protection-code-background);
+  background: var(--chat-settings-recovery-code-background);
   font-family: var(--chat-settings-protection-code-font);
   font-size: var(--chat-settings-protection-code-font-size);
   line-height: var(--chat-settings-protection-code-line-height);
-  color: var(--chat-settings-protection-code-font-color);
+  color: var(--chat-settings-recovery-code-font-color);
 }
 .settings-protection-code-text {
   margin-bottom: 6px;
@@ -401,11 +289,11 @@
   padding: var(--chat-settings-protection-code-value-padding);
   border: var(--chat-settings-protection-code-value-border);
   border-radius: var(--chat-settings-protection-code-value-border-radius);
-  background: var(--chat-settings-protection-code-value-background);
+  background: var(--chat-settings-recovery-code-value-background);
   font-family: var(--chat-settings-protection-code-value-font);
   font-size: var(--chat-settings-protection-code-value-font-size);
   letter-spacing: var(--chat-settings-protection-code-value-letter-spacing);
-  color: var(--chat-settings-protection-code-value-font-color);
+  color: var(--chat-settings-recovery-code-value-font-color);
   text-align: center;
   user-select: all;
 }

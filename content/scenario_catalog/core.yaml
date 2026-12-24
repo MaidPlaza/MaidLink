@@ -1,6 +1,3 @@
-_meta:
-  note: "Каталог общий для всех персонажей; персонажное — в .maid (scenarios)."
-
 scenarios:
   - id: first_meeting
     title: "Первая встреча"

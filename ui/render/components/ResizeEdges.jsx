@@ -26,7 +26,7 @@ function computeBounds(id, start, dx, dy) {
   }
 }
 
-export default function ResizeEdges({ expanded = false }) {
+export default function ResizeEdges({ expanded = false, onResized }) {
   const startRef = useRef(null)
 
   const onMouseDown = (id) => (e) => {
@@ -46,7 +46,9 @@ export default function ResizeEdges({ expanded = false }) {
     const onUp = () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+      const { mouseX, mouseY, ...before } = startRef.current
       startRef.current = null
+      onResized?.(before)
     }
 
     window.addEventListener('mousemove', onMove)
